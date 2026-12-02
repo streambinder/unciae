@@ -20,3 +20,25 @@ The `-a` flag accepts either a place name (geocoded via OSM) or `@<lat>,<lon>` f
 
 By default only files lacking coordinates are written; files that already
 carry them are skipped. Pass `--force` to overwrite existing coordinates.
+
+## Forged coordinates
+
+`pono` writes assigned coordinates, never measured ones. Every write records
+`GPSProcessingMethod` as `MANUAL` and, for a geocoded place, the place name in
+`GPSAreaInformation`. It also stamps the run in `UserComment` as JSON:
+
+```json
+{
+  "v": 1,
+  "pono": {
+    "cli": "pono -a \"1 Example Street, Testville\"",
+    "source": "geocode",
+    "when": "2026-12-02T10:00:00+0100",
+    "backup": { "GPSLatitude": null, "GPSLongitude": null }
+  }
+}
+```
+
+`backup` holds the previous coordinates (`null` when the file had none). A
+stamp for the same tool keeps the first run's backup. A pre-existing non-JSON
+comment is preserved under `note`. The stamp needs `exiftool` and `jq`.

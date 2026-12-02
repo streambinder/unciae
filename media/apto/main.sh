@@ -41,6 +41,22 @@ function shift_timestamp() {
 	fi
 }
 
+# merge a tool stamp entry into the JSON in UserComment: the entry lands under
+# its tool key, an existing backup for that tool is kept (first run wins), and
+# a pre-existing non-JSON comment is preserved under "note"
+function merge_stamp() {
+	local existing="$1" tool="$2" entry="$3"
+	jq -cn --arg existing "${existing}" --arg tool "${tool}" --argjson entry "${entry}" '
+		(if $existing == "" then {v: 1}
+		 elif ($existing | try fromjson catch null | type) == "object" then ($existing | fromjson)
+		 else {v: 1, note: $existing} end)
+		| .v //= 1
+		| (if (.[$tool] | type) == "object" and (.[$tool] | has("backup"))
+			then .[$tool].backup else $entry.backup end) as $backup
+		| .[$tool] = $entry
+		| .[$tool].backup = $backup'
+}
+
 function install_media_file() {
 	# check args
 	src="${1//\.\//}"
@@ -196,6 +212,9 @@ function normalize_tz() {
 
 TARGET_TZ="$(normalize_tz "${TARGET_TZ}")" || exit 1
 
+# one timestamp for the whole run, used in the forged-metadata stamps
+STAMP_WHEN="$(date +%Y-%m-%dT%H:%M:%S%z)"
+
 RE_EXCLUDE='!'
 if [ "${SKIP_COMPLIANT}" = 1 ]; then
 	RE_EXCLUDE=".*[0-9]{8}\-[0-2]{1}[0-9]{1}[0-5]{1}[0-9]{1}[0-5]{1}[0-9]{1}\..*"
@@ -211,6 +230,10 @@ while read -r fname <&3; do
 	echo "Processing ${basename}..."
 
 	final_timestamp="${TIME}"
+	orig_create_date=""
+	orig_datetime_original=""
+	orig_media_create_date=""
+	orig_modify_date=""
 	if [ "${MODE}" != "static" ]; then
 		# parse timestamps. QuickTimeUTC makes exiftool expose mp4/mov dates (stored as utc
 		# by spec) with an explicit offset instead of a naive value we'd misread as local.
@@ -219,14 +242,23 @@ while read -r fname <&3; do
 		# pipefail take the whole run down with it
 		exif_timestamps="$(exiftool -api QuickTimeUTC=1 -time:all "${fname}")" ||
 			echo "Warning: exiftool could not fully parse ${basename}, using partial timestamps" >&2
+		# the originals of the date tags apto rewrites, for the forged-metadata stamp:
+		# empty means the tag is absent (or a zero date), and becomes null in the stamp
+		orig_create_date="$(awk -F': ' '/^Create Date  /{print $2}' <<<"${exif_timestamps}" | grep -v "0000:00:00" | head -1 || true)"
+		orig_datetime_original="$(awk -F': ' '/^Date\/Time Original  /{print $2}' <<<"${exif_timestamps}" | grep -v "0000:00:00" | head -1 || true)"
+		orig_media_create_date="$(awk -F': ' '/^Media Create Date  /{print $2}' <<<"${exif_timestamps}" | grep -v "0000:00:00" | head -1 || true)"
+		# the DateTime tag resolves by group: an existing EXIF or QuickTime
+		# Modify Date wins, otherwise the XMP Date/Time Modified one
+		orig_modify_date="$(awk -F': ' '/^Modify Date  /{print $2}' <<<"${exif_timestamps}" | grep -v "0000:00:00" | head -1 || true)"
+		[ -n "${orig_modify_date}" ] ||
+			orig_modify_date="$(awk -F': ' '/^Date\/Time Modified  /{print $2}' <<<"${exif_timestamps}" | grep -v "0000:00:00" | head -1 || true)"
 		# the grep exits nonzero when a file carries no create date at all, which under
 		# pipefail would take the whole run down with it
-		exif_create_date_raw="$(awk -F': ' '/^Create Date  /{print $2}' <<<"${exif_timestamps}" | grep -v "0000:00:00" | head -1 || true)"
+		exif_create_date_raw="${orig_create_date}"
 		# messenger exports and some re-encodes strip Create Date but keep the capture
 		# time in Date/Time Original, so fall back to it rather than calling the file
 		# undatable and pushing the caller towards patching tags by hand
-		[ -n "${exif_create_date_raw}" ] ||
-			exif_create_date_raw="$(awk -F': ' '/^Date\/Time Original  /{print $2}' <<<"${exif_timestamps}" | grep -v "0000:00:00" | head -1 || true)"
+		[ -n "${exif_create_date_raw}" ] || exif_create_date_raw="${orig_datetime_original}"
 		exif_create_date="$(strip_offset "${exif_create_date_raw}")"
 		[ -z "${exif_create_date}" ] && exif_create_date="${UNKNOWN_DATE}"
 		[ "${#exif_create_date}" = 16 ] && exif_create_date="${exif_create_date}:00"
@@ -348,14 +380,55 @@ while read -r fname <&3; do
 	final_fname="${final_timestamp//:/}.${final_ext}"
 	final_fname="${final_fname/ /-}"
 
-	# perform the changes
+	# when the winning source is not the file's own exif, the written dates are
+	# forged: stamp the run in UserComment as JSON, with the invocation, the
+	# winning source and the original date values. a stamp for the same tool
+	# keeps the first run's backup
+	stamp_args=()
+	stamp_source=""
+	case "${MODE}" in
+	static) stamp_source="static" ;;
+	*) [ "${strategy}" != "exif" ] && stamp_source="${strategy}" ;;
+	esac
+	if [ -n "${stamp_source}" ]; then
+		if [ "${MODE}" = "static" ]; then
+			# static mode never read the file's exif: fetch the originals now
+			orig_json="$(exiftool -api QuickTimeUTC=1 -j -CreateDate -DateTimeOriginal -MediaCreateDate -DateTime "${fname}" 2>/dev/null | jq -c '.[0] // {}' 2>/dev/null || true)"
+			[ -n "${orig_json}" ] || orig_json="{}"
+			orig_create_date="$(jq -r '.CreateDate // empty' <<<"${orig_json}")"
+			orig_datetime_original="$(jq -r '.DateTimeOriginal // empty' <<<"${orig_json}")"
+			orig_media_create_date="$(jq -r '.MediaCreateDate // empty' <<<"${orig_json}")"
+			orig_modify_date="$(jq -r '.DateTime // empty' <<<"${orig_json}")"
+		fi
+		stamp_cli="apto --${MODE} --tz ${TARGET_TZ}"
+		[ "${MODE}" = "static" ] && stamp_cli="apto --time ${TIME//[!0-9]/} --tz ${TARGET_TZ}"
+		[ "${MODE}" = "interactive" ] && stamp_cli="apto --tz ${TARGET_TZ}"
+		stamp_backup="$(jq -cn \
+			--arg CreateDate "${orig_create_date}" \
+			--arg DateTimeOriginal "${orig_datetime_original}" \
+			--arg MediaCreateDate "${orig_media_create_date}" \
+			--arg DateTime "${orig_modify_date}" \
+			'{CreateDate: (if $CreateDate == "" then null else $CreateDate end),
+			  DateTimeOriginal: (if $DateTimeOriginal == "" then null else $DateTimeOriginal end),
+			  MediaCreateDate: (if $MediaCreateDate == "" then null else $MediaCreateDate end),
+			  DateTime: (if $DateTime == "" then null else $DateTime end)}')"
+		stamp_entry="$(jq -cn --arg cli "${stamp_cli}" --arg source "${stamp_source}" --arg when "${STAMP_WHEN}" --argjson backup "${stamp_backup}" \
+			'{cli: $cli, source: $source, when: $when, backup: $backup}')"
+		existing_comment="$(exiftool -s3 -s -s -UserComment "${fname}" 2>/dev/null || true)"
+		merged_comment="$(merge_stamp "${existing_comment}" "apto" "${stamp_entry}")"
+		stamp_args=(-UserComment="${merged_comment}")
+	fi
+
+	# perform the changes. the stamp rides the second call: the first call
+	# carries -wm w, which only updates tags that already exist, so a new
+	# UserComment would be silently dropped there
 	exiftool -api QuickTimeUTC=1 -overwrite_original -m -wm w \
 		-time:all="${final_exif_timestamp}" "${fname}" &&
 		exiftool -api QuickTimeUTC=1 -overwrite_original -m \
 			-CreateDate="${final_exif_timestamp}" \
 			-DateTimeOriginal="${final_exif_timestamp}" \
 			-MediaCreateDate="${final_exif_timestamp}" \
-			-DateTime="${final_exif_timestamp}" "${fname}" &&
+			-DateTime="${final_exif_timestamp}" "${stamp_args[@]+"${stamp_args[@]}"}" "${fname}" &&
 		touch -c -a -m -t "${final_fs_timestamp}" "${fname}" &&
 		chmod 0644 "${fname}" &&
 		install_media_file "${fname}" "${dirname}/${final_fname}"

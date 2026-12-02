@@ -38,3 +38,32 @@ apto/main.sh --smart --tz +02:00 path/to/files
 ```
 
 `--tz` is mandatory (e.g. `--tz +02:00`). The script will fail if not provided.
+
+## Forged dates
+
+When the winning date does not come from the file's own EXIF (`--fs`,
+`--name`, `--smart` falling back, interactive choice, `--time`), the written
+dates are forged. `apto` stamps the run in `UserComment` as JSON:
+
+```json
+{
+  "v": 1,
+  "apto": {
+    "cli": "apto --fs --tz +02:00",
+    "source": "fs",
+    "when": "2026-12-02T10:00:00+0100",
+    "backup": {
+      "CreateDate": "2021:04:25 12:01:00",
+      "DateTimeOriginal": null,
+      "MediaCreateDate": null,
+      "DateTime": null
+    }
+  }
+}
+```
+
+`backup` holds the original values of the rewritten date tags (`null` when a
+tag was absent). A stamp for the same tool keeps the first run's backup. A
+pre-existing non-JSON comment is preserved under `note`. With `--exif`, no
+stamp is written: the date comes from the file itself. The stamp needs
+`exiftool` and `jq`.

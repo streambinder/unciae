@@ -10,6 +10,22 @@ function help() {
 
 set -euo pipefail
 
+# merge a tool stamp entry into the JSON in UserComment: the entry lands under
+# its tool key, an existing backup for that tool is kept (first run wins), and
+# a pre-existing non-JSON comment is preserved under "note"
+function merge_stamp() {
+	local existing="$1" tool="$2" entry="$3"
+	jq -cn --arg existing "${existing}" --arg tool "${tool}" --argjson entry "${entry}" '
+		(if $existing == "" then {v: 1}
+		 elif ($existing | try fromjson catch null | type) == "object" then ($existing | fromjson)
+		 else {v: 1, note: $existing} end)
+		| .v //= 1
+		| (if (.[$tool] | type) == "object" and (.[$tool] | has("backup"))
+			then .[$tool].backup else $entry.backup end) as $backup
+		| .[$tool] = $entry
+		| .[$tool].backup = $backup'
+}
+
 # arguments parsing
 
 ADDRESS=""
@@ -68,6 +84,14 @@ if [ -z "${TARGETS[0]}" ] || [ -z "${ADDRESS}" ]; then
 	exit 1
 fi
 
+# one timestamp for the whole run, used in the forged-metadata stamps
+STAMP_WHEN="$(date +%Y-%m-%dT%H:%M:%S%z)"
+if [ "${ADDRESS:0:1}" = "@" ]; then
+	PONO_SOURCE="direct"
+else
+	PONO_SOURCE="geocode"
+fi
+
 # effective script
 
 if [ "${ADDRESS:0:1}" = "@" ]; then
@@ -113,19 +137,44 @@ exts="${exts// /|}"
 
 # write GPS to one file. Unless --force is given, files that already carry
 # coordinates are left alone (-if guard); exiftool exits 2 for those.
+# the coordinates are assigned, never measured: the GPS block records the
+# method and the geocoded place, and UserComment carries a JSON stamp of the
+# run with the previous coordinates as backup
 function write_gps() {
+	local file="$1"
+	local old_gps="" old_lat="" old_lon=""
+	local stamp_backup="" stamp_entry="" existing_comment="" merged_comment=""
+	local gps_args=(-GPSProcessingMethod="MANUAL")
+	local stamp_args=()
+	[ -n "${name}" ] && gps_args+=(-GPSAreaInformation="${name}")
+	if [ "${FORCE}" = 1 ]; then
+		# --force overwrites real coordinates: read them first for the backup
+		old_gps="$(exiftool -n -j -GPSLatitude -GPSLongitude "${file}" 2>/dev/null)" || return $?
+		old_lat="$(jq -r '.[0].GPSLatitude // empty' <<<"${old_gps}")"
+		old_lon="$(jq -r '.[0].GPSLongitude // empty' <<<"${old_gps}")"
+	fi
+	stamp_backup="$(jq -cn --arg lat "${old_lat}" --arg lon "${old_lon}" \
+		'{GPSLatitude: (if $lat == "" then null else ($lat | tonumber) end),
+		  GPSLongitude: (if $lon == "" then null else ($lon | tonumber) end)}')"
+	stamp_entry="$(jq -cn --arg cli "pono -a \"${ADDRESS}\"" --arg source "${PONO_SOURCE}" --arg when "${STAMP_WHEN}" --argjson backup "${stamp_backup}" \
+		'{cli: $cli, source: $source, when: $when, backup: $backup}')"
+	existing_comment="$(exiftool -s3 -s -s -UserComment "${file}" 2>/dev/null || true)"
+	merged_comment="$(merge_stamp "${existing_comment}" "pono" "${stamp_entry}")"
+	stamp_args=(-UserComment="${merged_comment}")
 	if [ "${FORCE}" = 1 ]; then
 		exiftool -overwrite_original -m \
 			-GPSPosition="${latitude},${longitude}" \
 			-XMP:GPSLatitude="${latitude}" \
 			-XMP:GPSLongitude="${longitude}" \
-			"$1" || return $?
+			"${gps_args[@]}" "${stamp_args[@]+"${stamp_args[@]}"}" \
+			"${file}" || return $?
 	else
 		exiftool -overwrite_original -m -if "not \$GPSLatitude" \
 			-GPSPosition="${latitude},${longitude}" \
 			-XMP:GPSLatitude="${latitude}" \
 			-XMP:GPSLongitude="${longitude}" \
-			"$1" || return $?
+			"${gps_args[@]}" "${stamp_args[@]+"${stamp_args[@]}"}" \
+			"${file}" || return $?
 	fi
 }
 

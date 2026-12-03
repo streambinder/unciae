@@ -99,7 +99,9 @@ EXTS=(
 	3gp
 	arw
 	avi
+	bmp
 	dng
+	gif
 	heic
 	jpeg
 	jpg
@@ -108,7 +110,11 @@ EXTS=(
 	mov
 	mp4
 	nef
+	nrw
 	png
+	psd
+	tif
+	tiff
 	webp
 	wmv
 )
@@ -390,7 +396,9 @@ while read -r fname <&3; do
 	static) stamp_source="static" ;;
 	*) [ "${strategy}" != "exif" ] && stamp_source="${strategy}" ;;
 	esac
-	if [ -n "${stamp_source}" ]; then
+	# bmp holds no metadata block, so it cannot carry a stamp: the date
+	# lives in the filename only
+	if [ -n "${stamp_source}" ] && [ "${final_ext}" != "bmp" ]; then
 		if [ "${MODE}" = "static" ]; then
 			# static mode never read the file's exif: fetch the originals now
 			orig_json="$(exiftool -api QuickTimeUTC=1 -j -CreateDate -DateTimeOriginal -MediaCreateDate -DateTime "${fname}" 2>/dev/null | jq -c '.[0] // {}' 2>/dev/null || true)"
@@ -422,16 +430,25 @@ while read -r fname <&3; do
 	# perform the changes. the stamp rides the second call: the first call
 	# carries -wm w, which only updates tags that already exist, so a new
 	# UserComment would be silently dropped there
-	exiftool -api QuickTimeUTC=1 -overwrite_original -m -wm w \
-		-time:all="${final_exif_timestamp}" "${fname}" &&
-		exiftool -api QuickTimeUTC=1 -overwrite_original -m \
-			-CreateDate="${final_exif_timestamp}" \
-			-DateTimeOriginal="${final_exif_timestamp}" \
-			-MediaCreateDate="${final_exif_timestamp}" \
-			-DateTime="${final_exif_timestamp}" "${stamp_args[@]+"${stamp_args[@]}"}" "${fname}" &&
+	if [ "${final_ext}" = "bmp" ]; then
+		# bmp holds no metadata block: exiftool cannot write it, so the
+		# date lives in the filename only
+		echo "Warning: ${basename} is BMP, exiftool cannot write its metadata: date in filename only" >&2
 		touch -c -a -m -t "${final_fs_timestamp}" "${fname}" &&
-		chmod 0644 "${fname}" &&
-		install_media_file "${fname}" "${dirname}/${final_fname}"
+			chmod 0644 "${fname}" &&
+			install_media_file "${fname}" "${dirname}/${final_fname}"
+	else
+		exiftool -api QuickTimeUTC=1 -overwrite_original -m -wm w \
+			-time:all="${final_exif_timestamp}" "${fname}" &&
+			exiftool -api QuickTimeUTC=1 -overwrite_original -m \
+				-CreateDate="${final_exif_timestamp}" \
+				-DateTimeOriginal="${final_exif_timestamp}" \
+				-MediaCreateDate="${final_exif_timestamp}" \
+				-DateTime="${final_exif_timestamp}" "${stamp_args[@]+"${stamp_args[@]}"}" "${fname}" &&
+			touch -c -a -m -t "${final_fs_timestamp}" "${fname}" &&
+			chmod 0644 "${fname}" &&
+			install_media_file "${fname}" "${dirname}/${final_fname}"
+	fi
 done 3< <(
 	if [[ "${OSTYPE}" == "darwin"* ]]; then
 		find -E "${TARGETS[@]}" -type f -not -name '.*' -not -regex "${RE_EXCLUDE}" | grep -iE ".*.(${exts})$"

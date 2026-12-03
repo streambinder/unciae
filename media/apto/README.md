@@ -39,6 +39,14 @@ apto/main.sh --smart --tz +02:00 path/to/files
 
 `--tz` is mandatory (e.g. `--tz +02:00`). The script will fail if not provided.
 
+## Supported formats
+
+`3gp`, `arw`, `avi`, `bmp`, `dng`, `gif`, `heic`, `jpeg`, `jpg`, `m4v`, `mkv`, `mov`, `mp4`, `nef`, `nrw`, `png`, `psd`, `tif`, `tiff`, `webp`, `wmv`.
+
+Dates on `gif` and `psd` files live in XMP. A `bmp` file carries the date
+in the filename only: exiftool cannot write BMP metadata, so `apto` warns
+on stderr and renames the file without writing any tag or stamp.
+
 ## Forged dates
 
 When the winning date does not come from the file's own EXIF (`--fs`,
@@ -65,5 +73,6 @@ dates are forged. `apto` stamps the run in `UserComment` as JSON:
 `backup` holds the original values of the rewritten date tags (`null` when a
 tag was absent). A stamp for the same tool keeps the first run's backup. A
 pre-existing non-JSON comment is preserved under `note`. With `--exif`, no
-stamp is written: the date comes from the file itself. The stamp needs
-`exiftool` and `jq`.
+stamp is written: the date comes from the file itself. A `bmp` file cannot
+carry a stamp: it holds no metadata block, so the date lives in the
+filename only. The stamp needs `exiftool` and `jq`.

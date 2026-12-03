@@ -57,6 +57,14 @@ function merge_stamp() {
 		| .[$tool].backup = $backup'
 }
 
+function touch_file() {
+	# a target inside the spring-forward gap does not exist in local time,
+	# so plain touch fails: retry under UTC, where every wall-clock time
+	# exists. the mtime then reads the UTC value of the target, but the
+	# file still gets dated and renamed instead of failing
+	touch -c -a -m -t "${1}" "${2}" || TZ=UTC touch -c -a -m -t "${1}" "${2}"
+}
+
 function install_media_file() {
 	# check args
 	src="${1//\.\//}"
@@ -434,7 +442,7 @@ while read -r fname <&3; do
 		# bmp holds no metadata block: exiftool cannot write it, so the
 		# date lives in the filename only
 		echo "Warning: ${basename} is BMP, exiftool cannot write its metadata: date in filename only" >&2
-		touch -c -a -m -t "${final_fs_timestamp}" "${fname}" &&
+		touch_file "${final_fs_timestamp}" "${fname}" &&
 			chmod 0644 "${fname}" &&
 			install_media_file "${fname}" "${dirname}/${final_fname}"
 	else
@@ -445,7 +453,7 @@ while read -r fname <&3; do
 				-DateTimeOriginal="${final_exif_timestamp}" \
 				-MediaCreateDate="${final_exif_timestamp}" \
 				-DateTime="${final_exif_timestamp}" "${stamp_args[@]+"${stamp_args[@]}"}" "${fname}" &&
-			touch -c -a -m -t "${final_fs_timestamp}" "${fname}" &&
+			touch_file "${final_fs_timestamp}" "${fname}" &&
 			chmod 0644 "${fname}" &&
 			install_media_file "${fname}" "${dirname}/${final_fname}"
 	fi

@@ -37,7 +37,9 @@ EXTS=(
 	3gp
 	arw
 	avi
+	bmp
 	dng
+	gif
 	heic
 	jpeg
 	jpg
@@ -45,7 +47,11 @@ EXTS=(
 	mov
 	mp4
 	nef
+	nrw
 	png
+	psd
+	tif
+	tiff
 	webp
 	wmv
 )
@@ -182,6 +188,14 @@ FAILED=0
 while read -r fname <&3; do
 	basename="$(basename "${fname}")"
 	echo "Processing ${basename}..."
+
+	# exiftool cannot write BMP metadata at all: warn and skip the file
+	# instead of failing the batch
+	ext="${fname##*.}"
+	if [ "${ext,,}" = "bmp" ]; then
+		echo "${basename} is BMP, exiftool cannot write its metadata: no GPS written" >&2
+		continue
+	fi
 
 	# fetch original modification time
 	timestamp="$(date -r "${fname}" "+%Y%m%d%H%M.%S")"

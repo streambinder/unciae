@@ -21,6 +21,14 @@ The `-a` flag accepts either a place name (geocoded via OSM) or `@<lat>,<lon>` f
 By default only files lacking coordinates are written; files that already
 carry them are skipped. Pass `--force` to overwrite existing coordinates.
 
+## Supported formats
+
+`3gp`, `arw`, `avi`, `bmp`, `dng`, `gif`, `heic`, `jpeg`, `jpg`, `m4v`, `mov`, `mp4`, `nef`, `nrw`, `png`, `psd`, `tif`, `tiff`, `webp`, `wmv`.
+
+Coordinates on `gif` and `psd` files live in XMP. A `bmp` file cannot carry
+GPS metadata: exiftool cannot write BMP files, so `pono` warns on stderr and
+skips the file without writing anything.
+
 ## Forged coordinates
 
 `pono` writes assigned coordinates, never measured ones. Every write records

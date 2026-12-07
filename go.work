@@ -3,7 +3,6 @@ go 1.26.11
 toolchain go1.26.11
 
 use (
-	./ai/ianua
 	./audio/inflarics
 	./music/pluffer
 )

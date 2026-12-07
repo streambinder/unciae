@@ -2,7 +2,6 @@ version: 2
 updates:
   - package-ecosystem: "gomod"
     directories:
-      - "/ai/ianua"
       - "/audio/inflarics"
       - "/music/pluffer"
     schedule:

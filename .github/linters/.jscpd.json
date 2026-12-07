@@ -5,7 +5,7 @@
     "**/__snapshots__/**",
     "**/node_modules/**",
     "**/*_test.go",
-    "**/pi_skills/**"
+    "**/skills/**"
   ],
   "absolute": true
 }

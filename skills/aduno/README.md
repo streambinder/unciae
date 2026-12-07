@@ -30,7 +30,7 @@ Run the commands here as they are written. They are not sketches.
 2. Nothing under `$POOL` is ever deleted or copied by you. Every `rm` you write
    spells out a path under `$WORK/` literally. Never hand `rm` a variable that
    has, anywhere in its life, held the path of a source file.
-3. Bulk vision means reading proxies inline with the read tool, and only for
+3. Bulk vision means reading proxies inline with your image-reading tool, and only for
    the candidate pairs 1.4 produced — never the whole pool. Exact duplicates
    need no vision: identical bytes need no second opinion. The final pick
    inside a group re-reads up to three proxies inline when the verdicts tie.

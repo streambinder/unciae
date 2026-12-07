@@ -27,7 +27,7 @@ Run the commands here as they are written. They are not sketches.
 2. Nothing under `$POOL` is ever deleted, moved, renamed or copied by you. Every
    `rm` you write spells out a path under `$WORK/` literally. Never hand `rm` a
    variable that has, anywhere in its life, held the path of a source file.
-3. Bulk vision means reading proxies inline with the read tool — never the
+3. Bulk vision means reading proxies inline with your image-reading tool — never the
    originals. A description costs a small fraction of what the image itself
    does, so describe each proxy once into `$VISION` and never re-read it; a
    pool of any size does not fit in context any other way. The exception is
@@ -197,7 +197,7 @@ sees EXIF, so an unrotated proxy is read sideways.
 
 ### 1.5 Vision
 
-Read proxies inline with the read tool — images come back in context, so
+Read proxies inline with your image-reading tool — images come back in context, so
 keep each batch to a handful. Batch per venue
 hypothesis; pass the frames of one video together and treat them as one asset.
 The assets still unplaced at the 2.3 gate are the one exception — see there.

@@ -191,8 +191,8 @@ while read -r fname <&3; do
 
 	# exiftool cannot write BMP metadata at all: warn and skip the file
 	# instead of failing the batch
-	ext="${fname##*.}"
-	if [ "${ext,,}" = "bmp" ]; then
+	ext="$(echo "${fname##*.}" | tr '[:upper:]' '[:lower:]')"
+	if [ "${ext}" = "bmp" ]; then
 		echo "${basename} is BMP, exiftool cannot write its metadata: no GPS written" >&2
 		continue
 	fi

@@ -14,9 +14,17 @@ import pytest
 SCORE_URL = "https://musescore.com/user/19710/scores/4766391"
 SCORE_ID = "4766391"
 VANITY_URL = "https://musescore.com/someuser/some-carol-duet"
+BUNDLE_URL = "https://musescore.com/static/public/build/musescore/1/2.abc.js"
+SECRET = "fake-secret-for-tests"
+BUNDLE = (
+    b'1732584193 -271733879 -1732584194 271733878 x(a+b+c+"fake-secret-for-tests").substr(0, 4)'
+)
+SCORE_PAGE = f'<html><head><link href="{BUNDLE_URL}"></head></html>'.encode()
 VANITY_PAGE = (
     b'<html><head><link rel="canonical" href="'
-    b'https://musescore.com/user/19710/scores/4766391"></head></html>'
+    b'https://musescore.com/user/19710/scores/4766391">'
+    b'<link href="https://musescore.com/static/public/build/musescore/1/2.abc.js">'
+    b"</head></html>"
 )
 TINY_SVG = (
     b'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="140">'
@@ -52,7 +60,8 @@ def jmuse_url(index: int) -> str:
 def two_page_session(impersonate: str = "chrome") -> FakeSession:
     return FakeSession(
         {
-            SCORE_URL: [(200, b"<html></html>")],
+            SCORE_URL: [(200, SCORE_PAGE)],
+            BUNDLE_URL: [(200, BUNDLE)],
             jmuse_url(0): [(200, jmuse_body("https://s3w.example/score_0.svg"))],
             jmuse_url(1): [(200, jmuse_body("https://s3w.example/score_1.svg"))],
             jmuse_url(2): [(200, jmuse_body("https://s3w.example/score_2.svg"))],
@@ -104,14 +113,39 @@ def test_resolve_score_id_missing() -> None:
 
 
 def test_token_shape_and_format() -> None:
-    expected = hashlib.md5(b"4766391img10101").hexdigest()[:4]
-    assert main.token(SCORE_ID, 1) == expected
-    assert len(main.token(SCORE_ID, 0)) == 4
+    expected = hashlib.md5(b"4766391img1fake-secret-for-tests").hexdigest()[:4]
+    assert main.token(SCORE_ID, 1, SECRET) == expected
+    assert len(main.token(SCORE_ID, 0, SECRET)) == 4
+
+
+def test_extract_signing_secret_from_bundle() -> None:
+    assert main.extract_signing_secret(BUNDLE) == SECRET
+
+
+def test_extract_signing_secret_needs_the_md5_bundle() -> None:
+    assert main.extract_signing_secret(b'x(a+b+c+"fake").substr(0, 4)') is None
+    constants_only = b"1732584193 -271733879 -1732584194 271733878"
+    assert main.extract_signing_secret(constants_only) is None
+
+
+def test_signing_secret_reads_the_linked_bundles() -> None:
+    other = "https://musescore.com/static/public/build/musescore/1/3.def.js"
+    page = f'<link href="{other}"><link href="{BUNDLE_URL}">'.encode()
+    session = FakeSession({other: [(404, b"gone")], BUNDLE_URL: [(200, BUNDLE)]})
+    assert main.signing_secret(session, page) == SECRET
+
+
+def test_signing_secret_raises_when_no_bundle_carries_it() -> None:
+    session = FakeSession({BUNDLE_URL: [(200, b"<html></html>")]})
+    with pytest.raises(main.ConscriboError):
+        main.signing_secret(session, SCORE_PAGE)
+    with pytest.raises(main.ConscriboError):
+        main.signing_secret(FakeSession({}), b"<html></html>")
 
 
 def test_signed_page_url_success() -> None:
     session = FakeSession({jmuse_url(2): [(200, jmuse_body("https://s3w.example/score_2.svg"))]})
-    assert main.signed_page_url(session, SCORE_ID, 2, SCORE_URL) == (
+    assert main.signed_page_url(session, SCORE_ID, 2, SCORE_URL, SECRET) == (
         "https://s3w.example/score_2.svg"
     )
 
@@ -127,7 +161,7 @@ def test_signed_page_url_retries_on_422(monkeypatch: pytest.MonkeyPatch) -> None
             ]
         }
     )
-    assert main.signed_page_url(session, SCORE_ID, 0, SCORE_URL) == (
+    assert main.signed_page_url(session, SCORE_ID, 0, SCORE_URL, SECRET) == (
         "https://s3w.example/score_0.svg"
     )
     assert session.calls == [jmuse_url(0), jmuse_url(0)]
@@ -137,13 +171,13 @@ def test_signed_page_url_raises_on_refusal() -> None:
     refused = json.dumps({"status": 403, "info": None}).encode()
     session = FakeSession({jmuse_url(0): [(403, refused)]})
     with pytest.raises(main.ConscriboError):
-        main.signed_page_url(session, SCORE_ID, 0, SCORE_URL)
+        main.signed_page_url(session, SCORE_ID, 0, SCORE_URL, SECRET)
 
 
 def test_download_pages_stops_at_first_missing_page() -> None:
     session = two_page_session()
     session.get(SCORE_URL)
-    assert main.download_pages(session, SCORE_ID, SCORE_URL) == [TINY_SVG, TINY_SVG]
+    assert main.download_pages(session, SCORE_ID, SCORE_URL, SECRET) == [TINY_SVG, TINY_SVG]
 
 
 def test_download_pages_raises_when_no_page_exists() -> None:
@@ -154,7 +188,7 @@ def test_download_pages_raises_when_no_page_exists() -> None:
         }
     )
     with pytest.raises(main.ConscriboError):
-        main.download_pages(session, SCORE_ID, SCORE_URL)
+        main.download_pages(session, SCORE_ID, SCORE_URL, SECRET)
 
 
 def test_download_pages_raises_on_fetch_error() -> None:
@@ -165,7 +199,7 @@ def test_download_pages_raises_on_fetch_error() -> None:
         }
     )
     with pytest.raises(main.ConscriboError):
-        main.download_pages(session, SCORE_ID, SCORE_URL)
+        main.download_pages(session, SCORE_ID, SCORE_URL, SECRET)
 
 
 def test_page_pdf_renders_a_pdf() -> None:

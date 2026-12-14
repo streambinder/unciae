@@ -427,14 +427,18 @@ repository. Each kind of information has one authoritative place.
   task list from the plan.
 - The converge step closes the artifacts of the feature. A completed
   feature directory is an immutable historical record.
-- The artifacts of a feature live in `specs/NNN-<short-name>/` at the
-  repository root. NNN is a zero-padded sequence number.
+- The Spec Kit project root is `.github/`. The directory `.github/`
+  contains `.specify/`. The project root is not the repository root.
+- The artifacts of a feature live in `.github/specs/NNN-<short-name>/`.
+  NNN is a zero-padded sequence number.
 - A significant decision goes to a decision register. The register
+  lives in `.github/.specify/memory/decisions/`. The register
   holds one file per decision, in MADR format. A decision is a draft
   until the owner ratifies the decision. An accepted decision is
   reused. A superseded decision stays in the register and names the
   successor of the decision.
-- Each project carries a constitution. The constitution states the
+- Each project carries a constitution. The constitution lives in
+  `.github/.specify/memory/constitution.md`. The constitution states the
   rules that are specific to the project. The constitution derives
   every other rule from this standard. This standard prevails when a
   constitution and this standard conflict.
@@ -460,6 +464,25 @@ repository. Each kind of information has one authoritative place.
   Lint excludes the files that the tool manages, through targeted
   rules only. Nobody edits a managed file by hand. A project that
   replaces the tool records the replacement as a decision.
+- Run a CLI command from inside `.github/` or with
+  `SPECIFY_INIT_DIR=.github`. Run a script as
+  `.github/.specify/scripts/bash/...` from the repository root.
+  Give `SPECIFY_FEATURE_DIRECTORY` a project-root-relative value
+  such as `specs/014-x`, or an absolute path. Never give it a
+  repository-root-relative value.
+- The scripts return `.github/` as `REPO_ROOT`. The code, the tests,
+  and the Git operations use the repository root. Never run
+  `cargo test`, `cargo fmt`, or a Git command with `.github/` as the
+  working directory on the strength of `REPO_ROOT` alone.
+- Run `specify init --here` only from inside `.github/`. Never run
+  it from the repository root. A refresh from the repository root
+  recreates a blank `.specify/` in the repository root.
+- A project that already uses the root layout moves `.specify/` and
+  `specs/` together with `git mv`, in one commit. The move changes
+  no content in a managed file. The move patches no command file.
+- This layout is the canonical layout for a new adoption and for
+  an onboarded project after migration. The root layout is
+  superseded. The root layout is not an alternative.
 
 ## 26. Database Migrations
 

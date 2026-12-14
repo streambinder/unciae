@@ -380,6 +380,8 @@ def test_bundled_dep_command_specs(monkeypatch: pytest.MonkeyPatch) -> None:
         "upgrade",
         "-y",
     ]
+    flatpak = run(_collect(main.flatpak.__wrapped__()))  # type: ignore[attr-defined]
+    assert flatpak[0][0] == ["sudo", "flatpak", "update", "-y"]
     brew = run(_collect(main.brew.__wrapped__()))  # type: ignore[attr-defined]
     assert [args[1] for args, _ in brew] == ["update", "upgrade"]
     msc = run(_collect(main.msc.__wrapped__()))  # type: ignore[attr-defined]

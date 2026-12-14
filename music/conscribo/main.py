@@ -18,9 +18,17 @@ from curl_cffi import requests
 
 JMUSE_URL = "https://musescore.com/api/jmuse"
 # the site client signs every jmuse call with the first four hex digits of
-# the md5 of score id, type, page index and this fixed suffix, concatenated;
-# the suffix ships in clear text inside the public javascript bundle
-SIGNING_SUFFIX = "0101"
+# the md5 of score id, type, page index and a secret, concatenated; the
+# secret ships in clear text inside the public javascript bundle and the
+# site rotates it with frontend releases, so the tool reads it live from
+# the bundles the score page links instead of keeping a copy
+BUILD_SCRIPT_RE = re.compile(
+    r"https://musescore\.com/static/public/build/[\w/]+/\d+/\d+\.\w+\.js(?:\?[^\"']*)?"
+)
+SECRET_RE = re.compile(r'\w\+\w\+\w\+"([^"\\]{1,64})"\)\.substr\(0, *4\)')
+# the md5 implementation in the bundle carries these init constants; a
+# bundle without them is not the one that signs the jmuse calls
+MD5_INIT_CONSTANTS = ("1732584193", "-271733879", "-1732584194", "271733878")
 # browser fingerprints to try, in order, when the site refuses one with
 # http 403; the first entry is the default, the others are fallbacks
 IMPERSONATE_CANDIDATES = ("chrome", "chrome131", "safari18_0")
@@ -104,13 +112,35 @@ def resolve_score_id(page: bytes, url: str) -> str:
     raise ConscriboError(f"no score id in page: {url}")
 
 
-def token(sid: str, index: int) -> str:
+def extract_signing_secret(bundle: bytes) -> str | None:
+    """Read the signing secret from one javascript bundle, if present."""
+    text = bundle.decode("utf-8", "ignore")
+    if not all(constant in text for constant in MD5_INIT_CONSTANTS):
+        return None
+    match = SECRET_RE.search(text)
+    return match.group(1) if match is not None else None
+
+
+def signing_secret(session: Session, page: bytes) -> str:
+    """Read the live signing secret from the bundles the page links."""
+    urls = dict.fromkeys(BUILD_SCRIPT_RE.findall(page.decode("utf-8", "ignore")))
+    for url in urls:
+        status, body = session.get(url)
+        if status != 200:
+            continue
+        secret = extract_signing_secret(body)
+        if secret is not None:
+            return secret
+    raise ConscriboError("signing secret not found in the site bundles")
+
+
+def token(sid: str, index: int, secret: str) -> str:
     """Compute the authorization token of one jmuse page request."""
-    digest = hashlib.md5(f"{sid}img{index}{SIGNING_SUFFIX}".encode())
+    digest = hashlib.md5(f"{sid}img{index}{secret}".encode())
     return digest.hexdigest()[:4]
 
 
-def signed_page_url(session: Session, sid: str, index: int, referer: str) -> str:
+def signed_page_url(session: Session, sid: str, index: int, referer: str, secret: str) -> str:
     """Ask the jmuse API for the signed URL of one sheet page.
 
     The API signs a URL for any index, existing page or not. The caller
@@ -118,7 +148,7 @@ def signed_page_url(session: Session, sid: str, index: int, referer: str) -> str
     """
     url = f"{JMUSE_URL}?id={sid}&index={index}&type=img"
     headers = {
-        "authorization": token(sid, index),
+        "authorization": token(sid, index, secret),
         "Referer": referer,
         "Accept": "application/json, text/plain, */*",
     }
@@ -140,7 +170,7 @@ def signed_page_url(session: Session, sid: str, index: int, referer: str) -> str
     raise ConscriboError(f"jmuse kept refusing page {index} after retries")
 
 
-def download_pages(session: Session, sid: str, referer: str) -> list[bytes]:
+def download_pages(session: Session, sid: str, referer: str, secret: str) -> list[bytes]:
     """Download every page of the sheet as SVG bytes, in sheet order.
 
     The session must have fetched the score page first: the API only
@@ -149,7 +179,7 @@ def download_pages(session: Session, sid: str, referer: str) -> list[bytes]:
     pages: list[bytes] = []
     index = 0
     while True:
-        signed = signed_page_url(session, sid, index, referer)
+        signed = signed_page_url(session, sid, index, referer, secret)
         status, body = session.get(signed)
         if status == 404:
             break
@@ -213,7 +243,7 @@ def run(
         sid = score_id(url)
     except ConscriboError:
         sid = resolve_score_id(body, url)
-    pages = download_pages(session, sid, url)
+    pages = download_pages(session, sid, url, signing_secret(session, body))
     output = output or Path(f"{sid}.pdf")
     output.write_bytes(assemble_pdf(pages))
     print(f"pages: {len(pages)}", file=sys.stderr)

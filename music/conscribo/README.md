@@ -15,8 +15,10 @@ the end of the sheet.
 ## Caveats
 
 The internal API of the site is not a public contract. A site update can
-break the tool without notice. The signing suffix is part of the site client.
-The site ships the suffix in clear text inside its public JavaScript bundle.
+break the tool without notice. The signing secret is part of the site client.
+The site ships the secret in clear text inside its public JavaScript bundle
+and rotates it with frontend releases. The tool reads the secret live from
+the bundles the score page links, so a rotation needs no tool update.
 
 PyMuPDF renders the SVG pages. The PyMuPDF wheel bundles the MuPDF
 renderer. The tool needs no system library and no browser.

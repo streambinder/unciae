@@ -205,6 +205,11 @@ async def dnf() -> CommandGenerator:
     yield ["sudo", "dnf", "upgrade", "-y"], {}
 
 
+@dep(platform_name="linux")
+async def flatpak() -> CommandGenerator:
+    yield ["sudo", "flatpak", "update", "-y"], {}
+
+
 @dep()
 async def brew() -> CommandGenerator:
     yield ["brew", "update", "-q"], {}

@@ -451,7 +451,11 @@ repository. Each kind of information has one authoritative place.
   pull request states the rationale of the fix or of the change.
 - A project adopts this section at creation. An existing project
   adopts this section at the next feature change of the project.
-- A pull request of the cycle holds exactly one commit.
+- A cycle lands in one pull request. The pull request holds
+  exactly one commit. The commit holds the specification, the
+  plan, the tasks, and the implementation together.
+- Work on the branch with as many commits as needed. Squash the
+  branch to one signed commit before opening the pull request.
 - A fix to a commit amends that commit. The fix never opens a
   new commit.
 - GitHub Spec Kit is the reference implementation of this section.

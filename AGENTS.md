@@ -164,6 +164,9 @@ minor/patch. Enable Dependabot alerts on every repository.
   period, ≤100 chars. Explain why, not what.
 - One logical change per commit. No `CHANGELOG`.
 - PR title = top commit subject.
+- Open a pull request only after CI is green on the branch head. Push the
+  branch first and wait for its workflow run. Fix failures by amend before
+  the pull request exists. Never open a pull request on a red head.
 - **Fixup on CI fail: amend, never new commit.**
   `git commit --amend`, `push --force-with-lease`. Applies to master too.
 - Signed commits always.

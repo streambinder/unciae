@@ -212,8 +212,12 @@ async def flatpak() -> CommandGenerator:
 
 @dep()
 async def brew() -> CommandGenerator:
-    yield ["brew", "update", "-q"], {}
-    yield ["brew", "upgrade", "-q", "--greedy"], {}
+    # Brew fetches taps with Xcode git, whose OpenSSL loader rejects a
+    # system CA bundle containing duplicate certificates. Force brew to
+    # point its subprocesses at its own ca-certificates bundle instead.
+    kwargs = {"env": dict(os.environ, HOMEBREW_FORCE_BREWED_CA_CERTIFICATES="1")}
+    yield ["brew", "update", "-q"], kwargs
+    yield ["brew", "upgrade", "-q", "--greedy"], kwargs
 
 
 @dep(cmd="managedsoftwareupdate")

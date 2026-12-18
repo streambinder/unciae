@@ -384,6 +384,7 @@ def test_bundled_dep_command_specs(monkeypatch: pytest.MonkeyPatch) -> None:
     assert flatpak[0][0] == ["sudo", "flatpak", "update", "-y"]
     brew = run(_collect(main.brew.__wrapped__()))  # type: ignore[attr-defined]
     assert [args[1] for args, _ in brew] == ["update", "upgrade"]
+    assert all(kwargs["env"]["HOMEBREW_FORCE_BREWED_CA_CERTIFICATES"] == "1" for _, kwargs in brew)
     msc = run(_collect(main.msc.__wrapped__()))  # type: ignore[attr-defined]
     assert msc[0][0][1] == "managedsoftwareupdate"
     omz = run(_collect(main.omz.__wrapped__()))  # type: ignore[attr-defined]

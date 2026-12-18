@@ -504,12 +504,23 @@ repository. Each kind of information has one authoritative place.
 - A backup precedes every incremental migration. The verification
   proves the new state and proves that no data was lost.
 
-## 27. Private Information in Public Repositories
+## 27. Private Information Outside Private Surfaces
 
-- Public code never carries private information.
-- Private information includes names of people and assistants,
-  identity text, hostnames, account names, addresses, and
-  credentials.
+Everything that leaves a private surface is written as if it were
+public. A private repository can become public. An external service can
+republish what it receives. Commit history is permanent.
+
+- Code, documentation, commit messages, pull request and issue text,
+  comments, and release notes carry no private information, in public
+  and in private repositories alike.
+- Private information includes the identities of people, assistants,
+  and users; identity text; accounts; addresses; hosts and
+  infrastructure details; passwords, tokens, and other credentials;
+  and the personal context that originated the work.
+- Censor and generalize before publishing. Describe classes and
+  outcomes, not subjects.
 - Test fixtures use clearly fake generic values.
 - Examples in documentation use generic values, never real ones.
 - Commit messages and PR descriptions name no real subject (see §24).
+- The only exception is an explicit request by the repository owner
+  for that specific artifact. Silence is not consent.

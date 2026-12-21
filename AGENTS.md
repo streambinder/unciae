@@ -13,7 +13,8 @@ when explicitly documented.
 - One repository — one deployable unit (or tightly coupled set). Hard boundary.
 - Minimize root clutter. Prefer conventional locations over ad-hoc files.
 - CI is source of truth. Local checks mirror CI, never replace it.
-- Prefer latest dependencies, native arm64, immutable tags.
+- Prefer latest dependencies, native arm64, floating tags and versions
+  (§16).
 
 ## 2. Root Hygiene
 
@@ -116,7 +117,8 @@ Prefer Alpine: `python:*-alpine`, `node:*-alpine`, `golang:*-alpine`.
 - Multi-stage, final on minimal runtime, no toolchain in final
 - Single `RUN apk add --no-cache` with cleanup same layer
 - `--no-cache`, `pip --no-cache-dir`, `npm ci --omit=dev`
-- Pin exact tag, not floating
+- Floating tag where possible (§16); exact pin only temporarily, with the
+  follow-up routine §16 requires
 - Non-root user final, `.dockerignore` present
 
 Document exception if Alpine not viable.
@@ -310,8 +312,27 @@ Write unit tests next to the code that the tests cover.
 ## 16. Dependencies
 
 Always upgrade to latest. Weekly Dependabot, daily OK. Backwards compat not a
-concern — bump, adapt, move on. Pin exact versions where possible, avoid
-`^~>=` in prod. Tiebreaker: newest versions satisfying hard constraints only.
+concern — bump, adapt, move on. Tiebreaker: newest versions satisfying hard
+constraints only.
+
+Prefer floating tags and versions wherever possible: `:latest`, `:release`,
+`:stable`, an omitted version input with a latest default, a range instead of
+an exact pin. A floating surface consumes every update by itself and needs no
+bump routine. Pin an exact version or digest only temporarily, when the
+floating form causes a concrete problem (a broken upstream release, a missing
+floating tag, a reproducibility requirement). Every temporary pin carries a
+follow-up routine that checks whether the problem is resolved and returns the
+surface to floating as soon as it is; a pin without that routine is drift.
+
+Where floating is not the suggested form — immutable published artifacts,
+the linter versions super-linter ships, toolchains whose drift breaks
+formatting or type checking — the requirement relaxes and pinning is allowed,
+but only where floating demonstrably breaks CI or an integration. A
+preference for immutability alone does not justify a pin; the breakage does,
+and the pin records it.
+Surfaces Dependabot covers stay on Dependabot: it keeps their pins current,
+and no manual bump duplicates it. A surface Dependabot could cover but does
+not yet gets added to its configuration instead of a manual bump.
 
 ### 16.1 Library Selection
 

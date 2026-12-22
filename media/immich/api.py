@@ -14,6 +14,8 @@ from typing import Any, Self, cast
 import httpx
 
 DEFAULT_BASE = "http://localhost:2283"
+# Emptying a large trash is synchronous server-side and can take minutes.
+EMPTY_TRASH_TIMEOUT = 600.0
 
 
 @dataclass(frozen=True)
@@ -100,7 +102,10 @@ class Immich:
         self._request("DELETE", "/assets", json={"ids": list(ids)})
 
     def empty_trash(self) -> int:
-        result = cast(dict[str, Any] | None, self._request("POST", "/trash/empty"))
+        result = cast(
+            dict[str, Any] | None,
+            self._request("POST", "/trash/empty", timeout=EMPTY_TRASH_TIMEOUT),
+        )
         return int((result or {}).get("count", 0))
 
     def run_asset_jobs(self, asset_ids: Iterable[str], job_name: str) -> None:

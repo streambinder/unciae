@@ -38,11 +38,13 @@ class Recorder:
     def __init__(self, empty_trash_status: int = 200) -> None:
         self.requests: list[tuple[str, str, Any]] = []
         self.empty_trash_status = empty_trash_status
+        self.timeouts: dict[str, Any] = {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else None
         path = request.url.path
         self.requests.append((request.method, path, body))
+        self.timeouts[path] = request.extensions.get("timeout")
         if path == "/api/albums/full":
             return httpx.Response(200, json={"id": "full", "assets": [ASSET]})
         if path == "/api/albums/bare":
@@ -161,6 +163,7 @@ def test_trash_and_empty_trash() -> None:
         assert client.empty_trash() == 3
     delete = next(r for r in recorder.requests if r[0] == "DELETE")
     assert delete[2] == {"ids": ["a1", "a2"]}
+    assert recorder.timeouts["/api/trash/empty"]["read"] == 600.0
 
 
 def test_empty_trash_without_result_counts_zero() -> None:

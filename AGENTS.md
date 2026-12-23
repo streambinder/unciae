@@ -259,6 +259,20 @@ success while it built nothing, published nothing, and deployed
 nothing. The master run is the safety net for merged trees: a green
 master run must mean the tree was built, tested, and published.
 
+### 11.4 Artifact retention
+
+Workflow artifacts expire after seven days. Every
+`actions/upload-artifact` step sets `retention-days: 7`. Every
+`docker/build-push-action` step sets
+`DOCKER_BUILD_RECORD_RETENTION_DAYS: 7` in `env`, because the build
+record of that action is an artifact too.
+
+A shorter retention is correct for an artifact that only hands data to
+a later job in the same run. A longer retention needs a reason
+recorded in the workflow. The default retention is ninety days: at
+the default, the artifacts of every push accumulate and fill the
+included Actions storage quota.
+
 ## 12. Python Standard
 
 All Python projects: `pyproject.toml` only, no

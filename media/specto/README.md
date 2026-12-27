@@ -18,7 +18,6 @@ release.
 | Env key               | Required | Default       | Meaning                                  |
 | --------------------- | -------- | ------------- | ---------------------------------------- |
 | `TRAKT_CLIENT_ID`     | yes      |               | Trakt API application client ID          |
-| `TRAKT_CLIENT_SECRET` | yes      |               | Trakt API application client secret      |
 | `TRAKT_REFRESH_TOKEN` | yes      |               | Trakt refresh token seed, first run only |
 | `DEBRIDARR_URL`       | yes      |               | Debridarr base URL                       |
 | `DEBRIDARR_TOKEN`     | yes      |               | Debridarr API token, read and write      |
@@ -38,12 +37,34 @@ stores the current tokens in the state and refreshes them before expiry. The sto
 over the environment. `TRAKT_REFRESH_TOKEN` seeds the first run only. Keep `STATE_DIR` on a
 persistent volume, or the next start needs a fresh seed token and records a new baseline.
 
+## Trakt seed token
+
+Create a Trakt API application. New applications are public clients and have no client
+secret. Get a refresh token seed with the device flow. Request a device code with only the
+client ID:
+
+```bash
+curl -s -X POST https://auth.trakt.tv/oauth/device/code \
+  -H 'Content-Type: application/json' \
+  -d '{"client_id":"..."}'
+```
+
+Approve the returned user code at the verification URL. Then exchange the device code:
+
+```bash
+curl -s -X POST https://auth.trakt.tv/oauth/device/token \
+  -H 'Content-Type: application/json' \
+  -d '{"code":"...","client_id":"..."}'
+```
+
+Use the returned refresh token as `TRAKT_REFRESH_TOKEN`. Specto refreshes against
+`auth.trakt.tv` with only the client ID and the current refresh token.
+
 ## Run
 
 ```bash
 docker run -d \
   -e TRAKT_CLIENT_ID=... \
-  -e TRAKT_CLIENT_SECRET=... \
   -e TRAKT_REFRESH_TOKEN=... \
   -e DEBRIDARR_URL=http://debridarr.example:7000 \
   -e DEBRIDARR_TOKEN=... \

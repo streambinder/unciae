@@ -26,12 +26,12 @@ from typing import Any
 from guessit import guessit
 
 TRAKT_API = "https://api.trakt.tv"
+TRAKT_AUTH = "https://auth.trakt.tv"
 HTTP_TIMEOUT = 30.0
 TOKEN_REFRESH_MARGIN = 300.0
 
 REQUIRED_ENV = (
     "TRAKT_CLIENT_ID",
-    "TRAKT_CLIENT_SECRET",
     "TRAKT_REFRESH_TOKEN",
     "DEBRIDARR_URL",
     "DEBRIDARR_TOKEN",
@@ -50,7 +50,6 @@ def log(message: str) -> None:
 @dataclass(frozen=True)
 class Config:
     trakt_client_id: str
-    trakt_client_secret: str
     trakt_refresh_token: str
     debridarr_url: str
     debridarr_token: str
@@ -101,7 +100,6 @@ def load_config() -> Config:
         raise SystemExit(f"error: missing required env keys: {', '.join(missing)}")
     return Config(
         trakt_client_id=os.environ["TRAKT_CLIENT_ID"],
-        trakt_client_secret=os.environ["TRAKT_CLIENT_SECRET"],
         trakt_refresh_token=os.environ["TRAKT_REFRESH_TOKEN"],
         debridarr_url=os.environ["DEBRIDARR_URL"].rstrip("/"),
         debridarr_token=os.environ["DEBRIDARR_TOKEN"],
@@ -217,13 +215,11 @@ class Trakt:
         )
         data, _ = http_json(
             "POST",
-            f"{TRAKT_API}/oauth/token",
+            f"{TRAKT_AUTH}/oauth/token",
             {"Content-Type": "application/json"},
             {
                 "refresh_token": refresh_token,
                 "client_id": self.config.trakt_client_id,
-                "client_secret": self.config.trakt_client_secret,
-                "redirect_uri": "urn:ietf:wg:oauth:2.0:oob",
                 "grant_type": "refresh_token",
             },
         )

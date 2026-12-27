@@ -6,14 +6,10 @@ import asyncio
 import functools
 import os
 import platform
-import shlex
 import shutil
 import signal
 import sys
-import tempfile
-from collections.abc import AsyncGenerator, Callable, Coroutine, Iterator
-from contextlib import contextmanager
-from getpass import getpass
+from collections.abc import AsyncGenerator, Callable, Coroutine
 from pathlib import Path
 from typing import Any, cast
 
@@ -26,21 +22,7 @@ CommandGenerator = AsyncGenerator[CommandSpec, None]
 DepFn = Callable[[Window], Coroutine[Any, Any, None]]
 
 DEP_FNS: set[DepFn] = set()
-
-
-_cached_pass: str | None = None
-
-
-def get_pass(program: str | None = None) -> str:
-    if _cached_pass is not None:
-        return _cached_pass
-    return getpass(f"Authenticate{' for ' + program if program else ''}: ")
-
-
-def accept_pass(password: str) -> None:
-    """cache password only after it's been verified"""
-    global _cached_pass
-    _cached_pass = password
+ENABLED_DEP_FNS: set[DepFn] = set()
 
 
 def is_os(os_name: str) -> bool:
@@ -55,15 +37,17 @@ _TERM_GRACE_SECONDS = 5.0
 
 
 async def spawn(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
-    kwargs.setdefault("env", os.environ)
+    # every child keeps the session and controlling tty, so any child sudo,
+    # direct or internal to a tool, reuses the pre-auth timestamp. the own
+    # process group still lets us signal the whole tree — brew forks
+    # curl/sudo, apt forks dpkg — and keeps terminal ctrl+c with renovo
+    # instead of the children.
+    kwargs["process_group"] = 0
     return await asyncio.create_subprocess_exec(
         *args,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        # own session/process group so we can signal the whole tree — brew
-        # forks curl/sudo, apt forks dpkg; signalling just the child orphans them
-        start_new_session=True,
         **kwargs,
     )
 
@@ -76,7 +60,7 @@ async def terminate(process: asyncio.subprocess.Process) -> None:
     if process.returncode is not None:
         return
     try:
-        # child is its own group leader (start_new_session), so pgid == pid.
+        # child is its own group leader, so pgid == pid.
         # asyncio holds the zombie until we wait(), so no pid reuse in between.
         pgid = os.getpgid(process.pid)
     except ProcessLookupError:
@@ -113,24 +97,6 @@ async def stream_to_anchor(
             window.anchor_printf(f"{program}: {decoded}")
 
 
-@contextmanager
-def askpass_helper(password: str) -> Iterator[str]:
-    # tmp dir 0700, helper script prints password to stdout for SUDO_ASKPASS
-    # both brew's child sudo invocations and ours pick this up via env
-    tmp = Path(tempfile.mkdtemp(prefix="renovo-"))
-    tmp.chmod(0o700)
-    helper = tmp / "askpass.sh"
-    helper.write_text(f"#!/bin/sh\nprintf %s {shlex.quote(password)}\n")
-    helper.chmod(0o700)
-    try:
-        yield str(helper)
-    finally:
-        try:
-            helper.unlink()
-        finally:
-            tmp.rmdir()
-
-
 def dep(
     cmd: str | None = None,
     platform_name: str = "",
@@ -141,11 +107,11 @@ def dep(
 
     def decorator_dep(func: Callable[[], CommandGenerator]) -> DepFn:
         program = func.__name__
-        valid_cmd = is_exec(cmd or program)
+        enabled = is_exec(cmd or program) and valid_os and valid_env
 
         @functools.wraps(func)
         async def wrapper_dep(window: Window) -> None:
-            if not (valid_cmd and valid_os and valid_env):
+            if not enabled:
                 window.printf(f"{program} is unsupported")
                 return
 
@@ -153,10 +119,6 @@ def dep(
             lot.print("upgrading...")
             try:
                 async for p_args, p_kwargs in func():
-                    # SUDO_ASKPASS in env; -A makes sudo call helper for password (no tty needed)
-                    if p_args[0] == "sudo":
-                        p_args.insert(1, "-A")
-
                     if process := await spawn(*p_args, **p_kwargs):
                         assert process.stdout is not None
                         assert process.stderr is not None
@@ -185,6 +147,8 @@ def dep(
 
         wrapped = cast(DepFn, wrapper_dep)
         DEP_FNS.add(wrapped)
+        if enabled:
+            ENABLED_DEP_FNS.add(wrapped)
         return wrapped
 
     return decorator_dep
@@ -261,7 +225,9 @@ async def pi() -> CommandGenerator:
 
 
 async def is_sudo_required() -> bool:
-    for fn in DEP_FNS:
+    # sudo is required only when an enabled dep yields a command whose first
+    # argument is sudo; disabled deps never trigger the pre-auth.
+    for fn in ENABLED_DEP_FNS:
         # underlying generator function lives on __wrapped__ via functools.wraps
         gen_fn = cast(Callable[[], CommandGenerator], fn.__wrapped__)  # type: ignore[attr-defined]
         async for p_args, _ in gen_fn():
@@ -270,38 +236,28 @@ async def is_sudo_required() -> bool:
     return False
 
 
-_MAX_AUTH_ATTEMPTS = 3
-
-
-async def verify_sudo() -> bool:
-    # runs before the TUI window exists — plain stderr for feedback.
-    # uses -S (stdin) instead of -A (askpass) so sudo reads the password once
-    # and can't retry with the same wrong value when stdin hits EOF.
-    # invalidate any cached credential first so we actually test the password.
-    await (await asyncio.create_subprocess_exec("sudo", "-k")).wait()
-    for attempt in range(_MAX_AUTH_ATTEMPTS):
-        password = get_pass()
-        proc = await asyncio.create_subprocess_exec(
-            "sudo",
-            "-S",
-            "-p",
-            "",
-            "-v",
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        await proc.communicate(input=f"{password}\n".encode())
-        if proc.returncode == 0:
-            accept_pass(password)
-            return True
+async def authenticate_sudo() -> bool:
+    # runs before the TUI window exists and inherits the terminal, so sudo
+    # asks at most once: fingerprint or password, or nothing when the
+    # timestamp is still valid. the probe then proves that upgrade children
+    # reuse that timestamp; on failure we abort instead of asking again.
+    try:
+        proc = await asyncio.create_subprocess_exec("sudo", "-v")
+        if await proc.wait() != 0:
+            print("sudo: authentication failed", file=sys.stderr)
+            return False
+        probe = await spawn("sudo", "-n", "true")
+        await probe.communicate()
+    except OSError as exc:
+        print(f"sudo: {exc}", file=sys.stderr)
+        return False
+    if probe.returncode != 0:
         print(
-            "Sorry, try again."
-            if attempt < _MAX_AUTH_ATTEMPTS - 1
-            else "sudo: authentication failed",
+            "sudo: upgrade commands cannot reuse the authentication; aborting",
             file=sys.stderr,
         )
-    return False
+        return False
+    return True
 
 
 @click.command()
@@ -311,8 +267,7 @@ async def verify_sudo() -> bool:
     help="Force anchored TUI on/off. Default: auto (on if stdout is a tty).",
 )
 async def renovo(anchor: bool | None) -> None:
-    needs_sudo = await is_sudo_required()
-    if needs_sudo and not await verify_sudo():
+    if await is_sudo_required() and not await authenticate_sudo():
         return
 
     with Window(Red) as window:
@@ -331,16 +286,7 @@ async def renovo(anchor: bool | None) -> None:
         # so every finally runs and every process group is killed.
         loop = asyncio.get_running_loop()
 
-        async def guarded() -> None:
-            if not needs_sudo:
-                await run_all()
-                return
-            # password verified and cached; rebuild helper for the upgrade tasks
-            with askpass_helper(get_pass()) as helper:
-                os.environ["SUDO_ASKPASS"] = helper
-                await run_all()
-
-        task = asyncio.ensure_future(guarded())
+        task = asyncio.ensure_future(run_all())
         for signame in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(signame, task.cancel)
         try:

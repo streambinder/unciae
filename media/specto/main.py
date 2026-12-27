@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Queue new Trakt watchlist movies in Debridarr under a fixed release profile.
 
+Candidates come from Debridarr discovery by IMDb ID and from a Prowlarr text
+search by title and year, because public indexers often support text search
+only and discovery by IMDb ID then returns nothing.
+
 Configuration comes only from environment variables. The first run records the
 current watchlist as a baseline and queues nothing; later polls queue only
 movies added after that baseline. A movie leaves the pending set only when a
@@ -15,6 +19,7 @@ import os
 import sqlite3
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -35,7 +40,25 @@ REQUIRED_ENV = (
     "TRAKT_REFRESH_TOKEN",
     "DEBRIDARR_URL",
     "DEBRIDARR_TOKEN",
+    "PROWLARR_URL",
+    "PROWLARR_API_KEY",
 )
+
+ARTICLES = {
+    "the",
+    "a",
+    "an",
+    "il",
+    "lo",
+    "la",
+    "le",
+    "gli",
+    "i",
+    "un",
+    "una",
+    "uno",
+    "l",
+}
 
 RESOLUTION_RANK = {"2160p": 3, "1080p": 2, "720p": 1}
 SOURCE_RANK = {"Ultra HD Blu-ray": 4, "Blu-ray": 4, "Web": 3, "HDTV": 1}
@@ -53,6 +76,8 @@ class Config:
     trakt_refresh_token: str
     debridarr_url: str
     debridarr_token: str
+    prowlarr_url: str
+    prowlarr_api_key: str
     state_dir: Path
     poll_seconds: float
     max_size_bytes: int
@@ -103,6 +128,8 @@ def load_config() -> Config:
         trakt_refresh_token=os.environ["TRAKT_REFRESH_TOKEN"],
         debridarr_url=os.environ["DEBRIDARR_URL"].rstrip("/"),
         debridarr_token=os.environ["DEBRIDARR_TOKEN"],
+        prowlarr_url=os.environ["PROWLARR_URL"].rstrip("/"),
+        prowlarr_api_key=os.environ["PROWLARR_API_KEY"],
         state_dir=Path(os.environ.get("STATE_DIR") or "/data"),
         poll_seconds=_env_float("POLL_SECONDS", 600.0),
         max_size_bytes=_env_int("MAX_SIZE_BYTES", 10_000_000_000),
@@ -128,10 +155,14 @@ class State:
                 title TEXT NOT NULL,
                 status TEXT NOT NULL,
                 attempts INTEGER NOT NULL DEFAULT 0,
-                next_attempt REAL NOT NULL DEFAULT 0
+                next_attempt REAL NOT NULL DEFAULT 0,
+                year INTEGER
             );
             """
         )
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(movies)")}
+        if "year" not in columns:
+            self.db.execute("ALTER TABLE movies ADD COLUMN year INTEGER")
         self.db.commit()
 
     def meta_get(self, key: str) -> str | None:
@@ -150,20 +181,26 @@ class State:
         row = self.db.execute("SELECT 1 FROM movies WHERE imdb_id = ?", (imdb_id,)).fetchone()
         return row is not None
 
-    def add(self, imdb_id: str, title: str, status: str) -> None:
+    def add(self, imdb_id: str, title: str, status: str, year: int | None) -> None:
         self.db.execute(
-            "INSERT OR IGNORE INTO movies (imdb_id, title, status) VALUES (?, ?, ?)",
-            (imdb_id, title, status),
+            "INSERT OR IGNORE INTO movies (imdb_id, title, status, year) VALUES (?, ?, ?, ?)",
+            (imdb_id, title, status, year),
+        )
+        self.db.execute(
+            "UPDATE movies SET year = ? WHERE imdb_id = ? AND year IS NULL",
+            (year, imdb_id),
         )
         self.db.commit()
 
-    def due_pending(self, now: float) -> list[tuple[str, str, int]]:
+    def due_pending(self, now: float) -> list[tuple[str, str, int, int | None]]:
         rows = self.db.execute(
-            "SELECT imdb_id, title, attempts FROM movies "
+            "SELECT imdb_id, title, attempts, year FROM movies "
             "WHERE status = 'pending' AND next_attempt <= ? ORDER BY imdb_id",
             (now,),
         ).fetchall()
-        return [(str(row[0]), str(row[1]), int(row[2])) for row in rows]
+        return [
+            (str(row[0]), str(row[1]), int(row[2]), int(row[3]) if row[3] else None) for row in rows
+        ]
 
     def complete(self, imdb_id: str) -> None:
         self.db.execute("UPDATE movies SET status = 'completed' WHERE imdb_id = ?", (imdb_id,))
@@ -241,8 +278,8 @@ class Trakt:
             return stored
         return self._refresh()
 
-    def watchlist_movies(self) -> list[tuple[str, str]]:
-        movies: list[tuple[str, str]] = []
+    def watchlist_movies(self) -> list[tuple[str, str, int | None]]:
+        movies: list[tuple[str, str, int | None]] = []
         page = 1
         while True:
             query = urllib.parse.urlencode({"page": page, "limit": 250})
@@ -260,7 +297,8 @@ class Trakt:
                 imdb_id = (movie.get("ids") or {}).get("imdb")
                 title = str(movie.get("title") or imdb_id or "unknown")
                 if imdb_id:
-                    movies.append((str(imdb_id), title))
+                    year = movie.get("year")
+                    movies.append((str(imdb_id), title, int(year) if year else None))
                 else:
                     log(f"watchlist movie without imdb id skipped: {title}")
             page_count = int(headers.get("x-pagination-page-count", "1"))
@@ -301,7 +339,8 @@ def parse_release(item: dict[str, Any]) -> Release | None:
         return None
     other = {str(value) for value in _values(guess.get("other"))}
     resolution = RESOLUTION_RANK.get(
-        str(guess.get("screen_size") or ""), 3 if source_name == "Ultra HD Blu-ray" else 0
+        str(guess.get("screen_size") or ""),
+        3 if source_name == "Ultra HD Blu-ray" else 0,
     )
     if "Remux" in other:
         quality = 5
@@ -312,6 +351,39 @@ def parse_release(item: dict[str, Any]) -> Release | None:
     size = int(item.get("size") or 0)
     seeders = int(item.get("seeders") or 0)
     return Release(title, size, seeders, source, (resolution, quality, size, seeders))
+
+
+def normalize_title(title: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", title)
+    plain = "".join(char for char in decomposed if not unicodedata.combining(char))
+    words = "".join(char if char.isalnum() else " " for char in plain.lower()).split()
+    if words and words[0] in ARTICLES:
+        words = words[1:]
+    return " ".join(words)
+
+
+def matches_movie(item: dict[str, Any], title: str, year: int | None) -> bool:
+    guess = guessit(str(item.get("title") or ""))
+    if normalize_title(str(guess.get("title") or "")) != normalize_title(title):
+        return False
+    guess_year = guess.get("year")
+    return year is None or not guess_year or int(guess_year) == year
+
+
+def dedupe(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[str] = set()
+    unique: list[dict[str, Any]] = []
+    for item in items:
+        key = str(
+            item.get("infoHash")
+            or item.get("magnetUrl")
+            or item.get("downloadUrl")
+            or f"{item.get('title')}:{item.get('size')}"
+        ).lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(item)
+    return unique
 
 
 def select_release(items: list[dict[str, Any]], config: Config) -> Release | None:
@@ -343,7 +415,9 @@ class Debridarr:
     def discover(self, imdb_id: str) -> list[dict[str, Any]]:
         query = urllib.parse.urlencode({"type": "movie", "imdbId": imdb_id, "limit": 100})
         data, _ = http_json(
-            "GET", f"{self.config.debridarr_url}/api/v1/discover?{query}", self._headers()
+            "GET",
+            f"{self.config.debridarr_url}/api/v1/discover?{query}",
+            self._headers(),
         )
         releases = (data or {}).get("releases") or []
         return [item for item in releases if isinstance(item, dict)]
@@ -357,14 +431,66 @@ class Debridarr:
         http_json("POST", f"{self.config.debridarr_url}/api/v1/transfers", headers, payload)
 
 
-def backoff_delay(config: Config, attempts: int) -> float:
-    return min(config.retry_base_seconds * (2.0 ** max(attempts - 1, 0)), config.retry_max_seconds)
+class Prowlarr:
+    def __init__(self, config: Config) -> None:
+        self.config = config
+
+    def search(self, query: str) -> list[dict[str, Any]]:
+        params = urllib.parse.urlencode({"query": query, "type": "search", "categories": 2000})
+        data, _ = http_json(
+            "GET",
+            f"{self.config.prowlarr_url}/api/v1/search?{params}",
+            {"X-Api-Key": self.config.prowlarr_api_key},
+        )
+        return [item for item in data or [] if isinstance(item, dict)]
 
 
-def process_pending(config: Config, state: State, debridarr: Debridarr) -> None:
-    for imdb_id, title, attempts in state.due_pending(time.time()):
+def find_release(
+    config: Config,
+    debridarr: Debridarr,
+    prowlarr: Prowlarr,
+    imdb_id: str,
+    title: str,
+    year: int | None,
+) -> Release | None:
+    items: list[dict[str, Any]] = []
+    errors: list[Exception] = []
+    try:
+        items.extend(debridarr.discover(imdb_id))
+    except Exception as error:  # noqa: BLE001 - the other source may still succeed
+        errors.append(error)
+    release = select_release(dedupe(items), config)
+    if release is not None:
+        return release
+    base_query = f"{title} {year}" if year else title
+    # A second query with ITA runs only when the first round selects nothing:
+    # it surfaces Italian releases that rank below the generic results.
+    for query in (base_query, f"{base_query} ITA"):
         try:
-            release = select_release(debridarr.discover(imdb_id), config)
+            found = prowlarr.search(query)
+        except Exception as error:  # noqa: BLE001 - pending backoff handles it
+            errors.append(error)
+            break
+        items.extend(item for item in found if matches_movie(item, title, year))
+        release = select_release(dedupe(items), config)
+        if release is not None:
+            return release
+    if errors:
+        raise errors[0]
+    return None
+
+
+def backoff_delay(config: Config, attempts: int) -> float:
+    return min(
+        config.retry_base_seconds * (2.0 ** max(attempts - 1, 0)),
+        config.retry_max_seconds,
+    )
+
+
+def process_pending(config: Config, state: State, debridarr: Debridarr, prowlarr: Prowlarr) -> None:
+    for imdb_id, title, attempts, year in state.due_pending(time.time()):
+        try:
+            release = find_release(config, debridarr, prowlarr, imdb_id, title, year)
             if release is None:
                 raise LookupError("no release satisfies the profile")
             if config.dry_run:
@@ -385,19 +511,23 @@ def process_pending(config: Config, state: State, debridarr: Debridarr) -> None:
                 log(f"queued {imdb_id} {title}: {release.title}")
 
 
-def poll_once(config: Config, state: State, trakt: Trakt, debridarr: Debridarr) -> None:
+def poll_once(
+    config: Config, state: State, trakt: Trakt, debridarr: Debridarr, prowlarr: Prowlarr
+) -> None:
     movies = trakt.watchlist_movies()
     if state.meta_get("baseline_done") is None:
-        for imdb_id, title in movies:
-            state.add(imdb_id, title, "baseline")
+        for imdb_id, title, year in movies:
+            state.add(imdb_id, title, "baseline", year)
         state.meta_set("baseline_done", datetime.now(UTC).isoformat())
         log(f"baseline recorded: {len(movies)} watchlist movies, nothing queued")
         return
-    for imdb_id, title in movies:
+    for imdb_id, title, year in movies:
         if not state.known(imdb_id):
-            state.add(imdb_id, title, "pending")
+            state.add(imdb_id, title, "pending", year)
             log(f"new watchlist movie {imdb_id} {title}")
-    process_pending(config, state, debridarr)
+        else:
+            state.add(imdb_id, title, "pending", year)
+    process_pending(config, state, debridarr, prowlarr)
 
 
 def main() -> int:
@@ -405,6 +535,7 @@ def main() -> int:
     state = State(config.state_dir)
     trakt = Trakt(config, state)
     debridarr = Debridarr(config)
+    prowlarr = Prowlarr(config)
     log(
         f"specto started: poll {int(config.poll_seconds)}s, "
         f"max size {config.max_size_bytes}, min seeders {config.min_seeders}, "
@@ -412,7 +543,7 @@ def main() -> int:
     )
     while True:
         try:
-            poll_once(config, state, trakt, debridarr)
+            poll_once(config, state, trakt, debridarr, prowlarr)
         except Exception as error:  # noqa: BLE001 - network errors must not kill the loop
             log(f"poll failed: {error}")
         (config.state_dir / "heartbeat").touch()

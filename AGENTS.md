@@ -87,8 +87,11 @@ Derive owner/repository from `github.repository`, never hardcode. GHCR default.
 - Bad: `ghcr.io/myorg/myapp:${{github.sha}}`
 - Good: `ghcr.io/${{github.repository}}:${{github.sha}}`
 
-Multi-image: suffix off repository, e.g.
-`ghcr.io/${{github.repository}}/backend`.
+Component images: the image name is the basename of the directory holding
+the `Dockerfile`, published as
+`ghcr.io/${{github.repository_owner}}/<directory>`. CI discovers every
+`Dockerfile` in the repository and builds each component without workflow
+changes; directory basenames must be unique across components.
 
 ### 5.2 Container Tags
 
@@ -123,13 +126,14 @@ Prefer Alpine: `python:*-alpine`, `node:*-alpine`, `golang:*-alpine`.
 
 Document exception if Alpine not viable.
 
-### 5.4 Build Target — linux/arm64 Only
+### 5.4 Build Target — Native Multi-Arch
 
-All images target `linux/arm64` exclusively. All deploy hosts are arm64.
+Component images build for `linux/amd64` and `linux/arm64` in split native
+jobs, never QEMU, and publish one multi-arch manifest per component.
 
-- `platforms: linux/arm64` (bare, not `arm64/v8`)
-- `runs-on: ubuntu-24.04-arm` native, never `setup-qemu-action`
-- Multi-arch exception: split jobs, never QEMU.
+- amd64 on `ubuntu-latest`, arm64 on `ubuntu-24.04-arm`
+- Branch pushes build only; `master` pushes by digest, then the manifest
+  job publishes `:latest` and `:${{github.sha}}`
 
 ### 5.5 Architecture — arm64 Everywhere
 

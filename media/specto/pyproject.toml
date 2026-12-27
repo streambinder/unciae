@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "specto"
+version = "0.1.0"
+description = "Queue new Trakt watchlist movies in Debridarr under a fixed release profile"
+requires-python = ">=3.13"
+license = { text = "GPL-3.0-or-later" }
+dependencies = ["guessit>=4.5"]
+
+[dependency-groups]
+dev = ["mypy"]
+
+[tool.hatch.build.targets.wheel]
+packages = []
+force-include = { "main.py" = "specto/main.py" }
+
+[tool.mypy]
+strict = true
+files = ["main.py"]
+
+[[tool.mypy.overrides]]
+module = ["guessit.*"]
+ignore_missing_imports = true

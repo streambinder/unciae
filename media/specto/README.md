@@ -1,0 +1,52 @@
+# specto
+
+Specto queues new Trakt watchlist movies in Debridarr. Specto reads all configuration from
+environment variables. Specto parses release names with GuessIt.
+
+The first run records the current watchlist as a baseline. Specto queues nothing on the first
+run. Later polls queue only movies that enter the watchlist after the baseline. A removal from
+the watchlist never cancels a pending or completed movie.
+
+For each new movie, Specto searches Debridarr discovery by IMDb ID. Specto queues the best
+release that satisfies the profile. The profile requires Italian audio, a size at or below the
+cap, and a minimum seeder count. Specto excludes camera and telesync releases. If no release
+satisfies the profile, Specto retries with exponential backoff. Specto never queues a fallback
+release.
+
+## Configuration
+
+| Env key               | Required | Default       | Meaning                                  |
+| --------------------- | -------- | ------------- | ---------------------------------------- |
+| `TRAKT_CLIENT_ID`     | yes      |               | Trakt API application client ID          |
+| `TRAKT_CLIENT_SECRET` | yes      |               | Trakt API application client secret      |
+| `TRAKT_REFRESH_TOKEN` | yes      |               | Trakt refresh token seed, first run only |
+| `DEBRIDARR_URL`       | yes      |               | Debridarr base URL                       |
+| `DEBRIDARR_TOKEN`     | yes      |               | Debridarr API token, read and write      |
+| `STATE_DIR`           | no       | `/data`       | Directory for the SQLite state           |
+| `POLL_SECONDS`        | no       | `600`         | Seconds between watchlist polls          |
+| `MAX_SIZE_BYTES`      | no       | `10000000000` | Maximum release size in bytes            |
+| `MIN_SEEDERS`         | no       | `3`           | Minimum seeders for a candidate release  |
+| `RETRY_BASE_SECONDS`  | no       | `21600`       | First retry delay in seconds             |
+| `RETRY_MAX_SECONDS`   | no       | `86400`       | Maximum retry delay in seconds           |
+| `DRY_RUN`             | no       | `false`       | Log the choice, queue nothing            |
+
+Specto exits with an error if a required key is missing. The error names the missing keys.
+The error never prints a value.
+
+Trakt rotates the refresh token at every refresh. Access tokens expire in 24 hours. Specto
+stores the current tokens in the state and refreshes them before expiry. The stored tokens win
+over the environment. `TRAKT_REFRESH_TOKEN` seeds the first run only. Keep `STATE_DIR` on a
+persistent volume, or the next start needs a fresh seed token and records a new baseline.
+
+## Run
+
+```bash
+docker run -d \
+  -e TRAKT_CLIENT_ID=... \
+  -e TRAKT_CLIENT_SECRET=... \
+  -e TRAKT_REFRESH_TOKEN=... \
+  -e DEBRIDARR_URL=http://debridarr.example:7000 \
+  -e DEBRIDARR_TOKEN=... \
+  -v specto-state:/data \
+  ghcr.io/streambinder/specto:latest
+```

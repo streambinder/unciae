@@ -7,7 +7,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --frozen --no-dev --no-install-project
 
-FROM python:3.15-alpine
+FROM python:3.13-alpine
 
 ENV PYTHONUNBUFFERED=1 \
     STATE_DIR=/data

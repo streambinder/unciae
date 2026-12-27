@@ -24,6 +24,7 @@ updates:
       - "/media/immich-prune-trash"
       - "/media/immich-refresh-assets"
       - "/media/immich-scan"
+      - "/media/specto"
       - "/platform/renovo"
       - "/tui/anchor"
     schedule:
@@ -33,6 +34,18 @@ updates:
       default-days: 7
     groups:
       uv:
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "docker"
+    directory: "/media/specto"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
         update-types:
           - "minor"
           - "patch"

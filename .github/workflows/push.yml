@@ -82,10 +82,148 @@ jobs:
             (cd "$dir" && uv run mypy --strict)
             echo "::endgroup::"
           done < <(find . -name pyproject.toml -not -path '*/.venv/*' -print0)
-  notify-clavis:
-    needs: [super-linter, mypy]
+  docker-discover:
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      components: ${{ steps.discover.outputs.components }}
+      include: ${{ steps.discover.outputs.include }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: discover
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          components = []
+          seen = {}
+          for dockerfile in sorted(pathlib.Path(".").rglob("Dockerfile")):
+              if ".git" in dockerfile.parts:
+                  continue
+              context = dockerfile.parent.as_posix()
+              name = dockerfile.parent.name
+              if not name:
+                  name = os.environ["REPOSITORY"].split("/")[-1]
+              if name in seen:
+                  raise SystemExit(
+                      f"duplicate component name {name}: {seen[name]} and {context}"
+                  )
+              seen[name] = context
+              components.append({"component": name, "context": context})
+          arches = [
+              {
+                  "arch": "amd64",
+                  "platform": "linux/amd64",
+                  "runner": "ubuntu-latest",
+              },
+              {
+                  "arch": "arm64",
+                  "platform": "linux/arm64",
+                  "runner": "ubuntu-24.04-arm",
+              },
+          ]
+          include = [{**component, **arch} for component in components for arch in arches]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"components={json.dumps(components)}\n")
+              output.write(f"include={json.dumps(include)}\n")
+          PY
+  docker:
+    name: docker (${{ matrix.component }}, ${{ matrix.arch }})
+    needs: [docker-discover]
+    if: needs.docker-discover.outputs.include != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.docker-discover.outputs.include) }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.ref == 'refs/heads/master'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_RETENTION_DAYS: 7
+        with:
+          context: ${{ matrix.context }}
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=ghcr.io/${{ github.repository_owner }}/${{ matrix.component }},push-by-digest=true,name-canonical=true,push=${{ github.ref == 'refs/heads/master' }}
+          cache-from: type=gha,scope=${{ matrix.component }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}-${{ matrix.arch }}
+      - name: Export the image digest
+        if: github.ref == 'refs/heads/master'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref == 'refs/heads/master'
+        with:
+          name: digests-${{ matrix.component }}-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+  docker-manifest:
+    name: docker-manifest (${{ matrix.component }})
+    needs: [docker-discover, docker]
     if: >-
-      success() &&
+      github.ref == 'refs/heads/master' &&
+      needs.docker-discover.outputs.components != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.docker-discover.outputs.components) }}
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: digests-${{ matrix.component }}-*
+          path: /tmp/digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the multi-arch manifest
+        working-directory: /tmp/digests
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.component }}
+          SHA: ${{ github.sha }}
+        run: |
+          # shellcheck disable=SC2046
+          docker buildx imagetools create \
+            -t "${IMAGE}:latest" \
+            -t "${IMAGE}:${SHA}" \
+            $(printf "${IMAGE}@sha256:%s " *)
+  notify-clavis:
+    needs: [super-linter, mypy, docker-manifest]
+    if: >-
+      !cancelled() && !failure() &&
+      needs.super-linter.result == 'success' &&
+      needs.mypy.result == 'success' &&
+      (needs.docker-manifest.result == 'success' ||
+      needs.docker-manifest.result == 'skipped') &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/master'
     environment: notify-clavis
@@ -102,9 +240,13 @@ jobs:
               "sha": "${{ github.sha }}"
             }
   notify-imperium:
-    needs: [super-linter, mypy]
+    needs: [super-linter, mypy, docker-manifest]
     if: >-
-      success() &&
+      !cancelled() && !failure() &&
+      needs.super-linter.result == 'success' &&
+      needs.mypy.result == 'success' &&
+      (needs.docker-manifest.result == 'success' ||
+      needs.docker-manifest.result == 'skipped') &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/master'
     environment: notify-imperium

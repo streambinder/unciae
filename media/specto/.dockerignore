@@ -1,0 +1,6 @@
+*
+!main.py
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!.python-version

@@ -7,8 +7,12 @@ The first run records the current watchlist as a baseline. Specto queues nothing
 run. Later polls queue only movies that enter the watchlist after the baseline. A removal from
 the watchlist never cancels a pending or completed movie.
 
-For each new movie, Specto searches Debridarr discovery by IMDb ID. Specto queues the best
-release that satisfies the profile. The profile requires Italian audio, a size at or below the
+For each new movie, Specto searches Debridarr discovery by IMDb ID and Prowlarr by title and
+year text. Public indexers often support text search only, so discovery by IMDb ID alone can
+return nothing. If the first round selects nothing, Specto repeats the Prowlarr search with
+`ITA` appended to the query. A Prowlarr candidate counts only when the parsed title matches
+the Trakt title and the parsed year matches the Trakt year or is absent. Specto queues the
+best release that satisfies the profile. The profile requires Italian audio, a size at or below the
 cap, and a minimum seeder count. Specto excludes camera and telesync releases. If no release
 satisfies the profile, Specto retries with exponential backoff. Specto never queues a fallback
 release.
@@ -21,6 +25,8 @@ release.
 | `TRAKT_REFRESH_TOKEN` | yes      |               | Trakt refresh token seed, first run only |
 | `DEBRIDARR_URL`       | yes      |               | Debridarr base URL                       |
 | `DEBRIDARR_TOKEN`     | yes      |               | Debridarr API token, read and write      |
+| `PROWLARR_URL`        | yes      |               | Prowlarr base URL                        |
+| `PROWLARR_API_KEY`    | yes      |               | Prowlarr API key                         |
 | `STATE_DIR`           | no       | `/data`       | Directory for the SQLite state           |
 | `POLL_SECONDS`        | no       | `600`         | Seconds between watchlist polls          |
 | `MAX_SIZE_BYTES`      | no       | `10000000000` | Maximum release size in bytes            |
@@ -68,6 +74,8 @@ docker run -d \
   -e TRAKT_REFRESH_TOKEN=... \
   -e DEBRIDARR_URL=http://debridarr.example:7000 \
   -e DEBRIDARR_TOKEN=... \
+  -e PROWLARR_URL=http://prowlarr.example:9696 \
+  -e PROWLARR_API_KEY=... \
   -v specto-state:/data \
   ghcr.io/streambinder/specto:latest
 ```

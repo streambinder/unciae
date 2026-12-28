@@ -17,6 +17,7 @@ watchlist never cancel a pending or completed movie.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -37,6 +38,7 @@ TRAKT_API = "https://api.trakt.tv"
 TRAKT_AUTH = "https://auth.trakt.tv"
 HTTP_TIMEOUT = 30.0
 TOKEN_REFRESH_MARGIN = 300.0
+MAX_QUEUE_ATTEMPTS = 5
 
 REQUIRED_ENV = (
     "TRAKT_CLIENT_ID",
@@ -372,6 +374,7 @@ class Release:
     title: str
     size: int
     seeders: int
+    indexer: str
     source: dict[str, str]
     rank: tuple[int, int, int, int]
 
@@ -410,7 +413,8 @@ def parse_release(item: dict[str, Any], config: Config) -> Release | None:
         quality = SOURCE_RANK.get(source_name, 0)
     size = int(item.get("size") or 0)
     seeders = int(item.get("seeders") or 0)
-    return Release(title, size, seeders, source, (resolution, quality, size, seeders))
+    indexer = str(item.get("indexer") or "unknown")
+    return Release(title, size, seeders, indexer, source, (resolution, quality, size, seeders))
 
 
 def normalize_title(title: str) -> str:
@@ -448,7 +452,7 @@ def dedupe(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return unique
 
 
-def select_release(items: list[dict[str, Any]], config: Config) -> Release | None:
+def select_releases(items: list[dict[str, Any]], config: Config) -> list[Release]:
     candidates = []
     for item in items:
         release = parse_release(item, config)
@@ -459,9 +463,7 @@ def select_release(items: list[dict[str, Any]], config: Config) -> Release | Non
         if release.seeders < config.min_seeders:
             continue
         candidates.append(release)
-    if not candidates:
-        return None
-    return max(candidates, key=lambda release: release.rank)
+    return sorted(candidates, key=lambda release: release.rank, reverse=True)
 
 
 class Debridarr:
@@ -489,7 +491,12 @@ class Debridarr:
             **release.source,
             "media": {"imdbId": imdb_id, "type": "movie"},
         }
-        headers = {**self._headers(), "Idempotency-Key": f"specto-{imdb_id}"}
+        # The key names the candidate, not only the movie: a failed queue
+        # can leave a partial transfer behind, and the next candidate must
+        # not collide with that partial transfer. A retry of the same
+        # candidate keeps the same key and stays idempotent.
+        candidate = hashlib.sha256(next(iter(release.source.values())).encode()).hexdigest()[:16]
+        headers = {**self._headers(), "Idempotency-Key": f"specto-{imdb_id}-{candidate}"}
         http_json("POST", f"{self.config.debridarr_url}/api/v1/transfers", headers, payload)
 
 
@@ -507,23 +514,23 @@ class Prowlarr:
         return [item for item in data or [] if isinstance(item, dict)]
 
 
-def find_release(
+def find_releases(
     config: Config,
     debridarr: Debridarr,
     prowlarr: Prowlarr,
     imdb_id: str,
     titles: list[str],
     year: int | None,
-) -> Release | None:
+) -> list[Release]:
     items: list[dict[str, Any]] = []
     errors: list[Exception] = []
     try:
         items.extend(debridarr.discover(imdb_id))
     except Exception as error:  # noqa: BLE001 - the other source may still succeed
         errors.append(error)
-    release = select_release(dedupe(items), config)
-    if release is not None:
-        return release
+    releases = select_releases(dedupe(items), config)
+    if releases:
+        return releases
     unique_titles = list({normalize_title(title): title for title in titles if title}.values())
     base_queries = [f"{title} {year}" if year else title for title in unique_titles]
     # A second round with the configured language code runs only when the
@@ -538,12 +545,39 @@ def find_release(
             errors.append(error)
             break
         items.extend(item for item in found if matches_movie(item, unique_titles, year))
-        release = select_release(dedupe(items), config)
-        if release is not None:
-            return release
+        releases = select_releases(dedupe(items), config)
+        if releases:
+            return releases
     if errors:
         raise errors[0]
-    return None
+    return []
+
+
+def queue_candidates(debridarr: Debridarr, imdb_id: str, releases: list[Release]) -> Release:
+    """Queue the first candidate Debridarr accepts.
+
+    A candidate can fail in preparation, for example when no peer serves
+    the torrent metadata. That failure says nothing about the next
+    candidate, so the queue tries candidates in rank order, at most
+    MAX_QUEUE_ATTEMPTS per poll, and only then gives up to backoff.
+    """
+    last_error: Exception | None = None
+    for release in releases[:MAX_QUEUE_ATTEMPTS]:
+        log(
+            f"queueing {imdb_id}: {release.title} "
+            f"({release.size} bytes, {release.seeders} seeders, {release.indexer})"
+        )
+        try:
+            debridarr.queue(imdb_id, release)
+        except Exception as error:  # noqa: BLE001 - try the next candidate
+            last_error = error
+            status = (
+                f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else str(error)
+            )
+            log(f"queue failed {imdb_id}: {release.title}: {status}")
+        else:
+            return release
+    raise last_error or LookupError("no release satisfies the profile")
 
 
 def backoff_delay(config: Config, attempts: int) -> float:
@@ -587,16 +621,17 @@ def process_pending(
         if localized_title:
             titles.append(localized_title)
         try:
-            release = find_release(config, debridarr, prowlarr, imdb_id, titles, year)
-            if release is None:
+            releases = find_releases(config, debridarr, prowlarr, imdb_id, titles, year)
+            if not releases:
                 raise LookupError("no release satisfies the profile")
+            release = releases[0]
             if config.dry_run:
                 log(
                     f"dry-run {imdb_id} {title}: would queue {release.title} "
-                    f"({release.size} bytes, {release.seeders} seeders)"
+                    f"({release.size} bytes, {release.seeders} seeders, {release.indexer})"
                 )
                 continue
-            debridarr.queue(imdb_id, release)
+            release = queue_candidates(debridarr, imdb_id, releases)
         except Exception as error:  # noqa: BLE001 - one movie must not kill the loop
             attempts += 1
             delay = backoff_delay(config, attempts)

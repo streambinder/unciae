@@ -489,9 +489,20 @@ class Debridarr:
         return [item for item in releases if isinstance(item, dict)]
 
     def queue(self, imdb_id: str, release: Release) -> None:
+        # Send every field the transfer schema accepts and specto knows:
+        # exactly one source, the release name, the media identity, and
+        # queue so a full active-download cap persists the transfer as
+        # queued instead of failing it. The schema has no size, seeders,
+        # or indexer field, and cachedOnly would reject uncached releases,
+        # so none of those go in the payload. Debridarr rejects a name
+        # over 300 characters or with control characters, so the release
+        # title is cleaned to that shape first.
+        name = "".join(char if char.isprintable() else " " for char in release.title).strip()[:300]
         payload: dict[str, Any] = {
             **release.source,
+            "name": name,
             "media": {"imdbId": imdb_id, "type": "movie"},
+            "queue": True,
         }
         # The key names the candidate, not only the movie: a failed queue
         # can leave a partial transfer behind, and the next candidate must

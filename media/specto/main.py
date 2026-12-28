@@ -27,6 +27,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -39,6 +40,7 @@ TRAKT_AUTH = "https://auth.trakt.tv"
 HTTP_TIMEOUT = 30.0
 TOKEN_REFRESH_MARGIN = 300.0
 MAX_QUEUE_ATTEMPTS = 5
+QUEUE_RETRY_DELAYS = (30.0, 60.0)
 
 REQUIRED_ENV = (
     "TRAKT_CLIENT_ID",
@@ -553,13 +555,30 @@ def find_releases(
     return []
 
 
-def queue_candidates(debridarr: Debridarr, imdb_id: str, releases: list[Release]) -> Release:
+def queue_candidates(
+    debridarr: Debridarr,
+    imdb_id: str,
+    releases: list[Release],
+    sleep: Callable[[float], None] = time.sleep,
+    heartbeat: Path | None = None,
+) -> Release:
     """Queue the first candidate Debridarr accepts.
 
-    A candidate can fail in preparation, for example when no peer serves
-    the torrent metadata. That failure says nothing about the next
-    candidate, so the queue tries candidates in rank order, at most
-    MAX_QUEUE_ATTEMPTS per poll, and only then gives up to backoff.
+    A 503 from the transfer endpoint can be a false failure: Debridarr
+    submits the torrent, checks for metadata at once, and answers 503
+    when the metadata has not arrived yet, while the download starts and
+    recovery completes it in the background. Moving to the next candidate
+    then queues a duplicate of the same movie, so a 503 retries the same
+    candidate after QUEUE_RETRY_DELAYS, with the same idempotency key,
+    before the queue moves on. Other failures say nothing about the next
+    candidate, so the queue tries candidates in rank order at once, at
+    most MAX_QUEUE_ATTEMPTS per poll, and only then gives up to backoff.
+
+    The worst case blocks one poll for the sum of the delays times the
+    candidate cap, 450 seconds with the current constants. The loop is
+    single threaded, so polls never overlap and the next poll only starts
+    late. The heartbeat is touched before each wait, so the healthcheck
+    does not expire while the queue waits.
     """
     last_error: Exception | None = None
     for release in releases[:MAX_QUEUE_ATTEMPTS]:
@@ -567,16 +586,34 @@ def queue_candidates(debridarr: Debridarr, imdb_id: str, releases: list[Release]
             f"queueing {imdb_id}: {release.title} "
             f"({release.size} bytes, {release.seeders} seeders, {release.indexer})"
         )
-        try:
-            debridarr.queue(imdb_id, release)
-        except Exception as error:  # noqa: BLE001 - try the next candidate
-            last_error = error
-            status = (
-                f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else str(error)
-            )
-            log(f"queue failed {imdb_id}: {release.title}: {status}")
-        else:
-            return release
+        for attempt, delay in enumerate((*QUEUE_RETRY_DELAYS, None), start=1):
+            try:
+                debridarr.queue(imdb_id, release)
+            except Exception as error:  # noqa: BLE001 - retry or next candidate
+                last_error = error
+                status = (
+                    f"HTTP {error.code}"
+                    if isinstance(error, urllib.error.HTTPError)
+                    else str(error)
+                )
+                if (
+                    delay is not None
+                    and isinstance(error, urllib.error.HTTPError)
+                    and error.code == 503
+                ):
+                    log(
+                        f"queue retry {imdb_id}: {release.title}: {status}, "
+                        f"same candidate in {int(delay)}s "
+                        f"(attempt {attempt} of {len(QUEUE_RETRY_DELAYS) + 1})"
+                    )
+                    if heartbeat is not None:
+                        heartbeat.touch()
+                    sleep(delay)
+                    continue
+                log(f"queue failed {imdb_id}: {release.title}: {status}")
+                break
+            else:
+                return release
     raise last_error or LookupError("no release satisfies the profile")
 
 
@@ -631,7 +668,9 @@ def process_pending(
                     f"({release.size} bytes, {release.seeders} seeders, {release.indexer})"
                 )
                 continue
-            release = queue_candidates(debridarr, imdb_id, releases)
+            release = queue_candidates(
+                debridarr, imdb_id, releases, heartbeat=config.state_dir / "heartbeat"
+            )
         except Exception as error:  # noqa: BLE001 - one movie must not kill the loop
             attempts += 1
             delay = backoff_delay(config, attempts)

@@ -18,6 +18,7 @@ watchlist never cancel a pending or completed movie.
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import os
 import sqlite3
@@ -386,9 +387,16 @@ def _values(value: Any) -> list[Any]:
 
 
 def normalize_title(title: str) -> str:
-    decomposed = unicodedata.normalize("NFKD", title)
+    # Release titles write a conjunction as "&", "and", "amp", or the HTML
+    # entity "&amp;", while Trakt titles use one fixed form. Unescape first,
+    # then map every form to "and" so the comparison keeps the conjunction
+    # instead of dropping it: a title without one stays a different title.
+    decomposed = unicodedata.normalize("NFKD", html.unescape(title))
     plain = "".join(char for char in decomposed if not unicodedata.combining(char))
-    words = "".join(char if char.isalnum() else " " for char in plain.lower()).split()
+    words = "".join(
+        char if char.isalnum() else " " for char in plain.lower().replace("&", " and ")
+    ).split()
+    words = ["and" if word == "amp" else word for word in words]
     if words and words[0] in ARTICLES:
         words = words[1:]
     return " ".join(words)

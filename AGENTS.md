@@ -366,6 +366,19 @@ Minimize the code surface that the repository owns and maintains.
   of in-house code.
 - Every adopted library follows the update rules of §6 and §16.
 
+### 16.2 Generated Files
+
+Keep generatable files committed. The commit makes the build reproducible.
+Mark each generated file as generated where the tooling permits it.
+
+- Add `linguist-generated=true` for the path in `.gitattributes`. The
+  hosting platform collapses the diff and excludes the file from language
+  statistics.
+- Keep the do-not-edit header when the generator emits one.
+- Add a drift check to CI. The check regenerates the file and fails on
+  any difference from the committed copy.
+- Examples: OpenAPI documents, generated API clients, lockfiles.
+
 ## 17. Definition of Done
 
 Done only when: feature works, formatted (§3.1), linter clean, coverage kept,

@@ -385,40 +385,6 @@ def _values(value: Any) -> list[Any]:
     return value if isinstance(value, list) else [value] if value else []
 
 
-def parse_release(item: dict[str, Any], config: Config) -> Release | None:
-    source: dict[str, str] = {}
-    if item.get("magnetUrl"):
-        source["magnet"] = str(item["magnetUrl"])
-    elif item.get("infoHash"):
-        source["infoHash"] = str(item["infoHash"])
-    elif item.get("downloadUrl"):
-        source["downloadUrl"] = str(item["downloadUrl"])
-    else:
-        return None
-    title = str(item.get("title") or "")
-    guess = guessit(title)
-    if config.language not in {str(language) for language in _values(guess.get("language"))}:
-        return None
-    source_name = str(guess.get("source") or "")
-    if source_name in EXCLUDED_SOURCES:
-        return None
-    other = {str(value) for value in _values(guess.get("other"))}
-    resolution = RESOLUTION_RANK.get(
-        str(guess.get("screen_size") or ""),
-        3 if source_name == "Ultra HD Blu-ray" else 0,
-    )
-    if "Remux" in other:
-        quality = 5
-    elif source_name == "Web" and "Rip" in other:
-        quality = 2
-    else:
-        quality = SOURCE_RANK.get(source_name, 0)
-    size = int(item.get("size") or 0)
-    seeders = int(item.get("seeders") or 0)
-    indexer = str(item.get("indexer") or "unknown")
-    return Release(title, size, seeders, indexer, source, (resolution, quality, size, seeders))
-
-
 def normalize_title(title: str) -> str:
     decomposed = unicodedata.normalize("NFKD", title)
     plain = "".join(char for char in decomposed if not unicodedata.combining(char))
@@ -428,44 +394,122 @@ def normalize_title(title: str) -> str:
     return " ".join(words)
 
 
-def matches_movie(item: dict[str, Any], titles: list[str], year: int | None) -> bool:
-    guess = guessit(str(item.get("title") or ""))
-    if normalize_title(str(guess.get("title") or "")) not in {
-        normalize_title(title) for title in titles
-    }:
-        return False
-    guess_year = guess.get("year")
-    return year is None or not guess_year or int(guess_year) == year
+# Rejection reasons, in log order. A candidate can fail several profile
+# checks at once and then counts under each reason it fails, so the reason
+# counts can sum past the candidate total. Near misses are the exception:
+# a near miss fails exactly one check, so the log names that one check.
+REJECTION_REASONS = (
+    "title mismatch",
+    "year mismatch",
+    "language",
+    "size",
+    "seeders",
+    "excluded source",
+    "no source",
+)
+NEAR_MISS_REASONS = {"title mismatch", "size", "seeders"}
+MAX_NEAR_MISSES = 3
 
 
-def dedupe(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    seen: set[str] = set()
-    unique: list[dict[str, Any]] = []
-    for item in items:
-        key = str(
-            item.get("infoHash")
-            or item.get("magnetUrl")
-            or item.get("downloadUrl")
-            or f"{item.get('title')}:{item.get('size')}"
-        ).lower()
-        if key not in seen:
-            seen.add(key)
-            unique.append(item)
-    return unique
+@dataclass(frozen=True)
+class Candidate:
+    item: dict[str, Any]
+    # Discovery candidates arrive by IMDb ID and need no title check. Text
+    # search candidates can be another movie, so the parsed title and year
+    # must match the Trakt titles and year.
+    check_title: bool
 
 
-def select_releases(items: list[dict[str, Any]], config: Config) -> list[Release]:
-    candidates = []
-    for item in items:
-        release = parse_release(item, config)
-        if release is None:
+@dataclass
+class Evaluation:
+    releases: list[Release]
+    counts: dict[str, int]
+    near_misses: list[tuple[str, Release]]
+
+
+def evaluate_candidates(
+    candidates: list[Candidate], config: Config, titles: list[str], year: int | None
+) -> Evaluation:
+    wanted_titles = {normalize_title(title) for title in titles}
+    counts = dict.fromkeys(REJECTION_REASONS, 0)
+    releases: list[Release] = []
+    near_misses: list[tuple[str, Release]] = []
+    for candidate in candidates:
+        item = candidate.item
+        title = str(item.get("title") or "")
+        size = int(item.get("size") or 0)
+        seeders = int(item.get("seeders") or 0)
+        indexer = str(item.get("indexer") or "unknown")
+        guess = guessit(title)
+        source_name = str(guess.get("source") or "")
+        other = {str(value) for value in _values(guess.get("other"))}
+        resolution = RESOLUTION_RANK.get(
+            str(guess.get("screen_size") or ""),
+            3 if source_name == "Ultra HD Blu-ray" else 0,
+        )
+        if "Remux" in other:
+            quality = 5
+        elif source_name == "Web" and "Rip" in other:
+            quality = 2
+        else:
+            quality = SOURCE_RANK.get(source_name, 0)
+        source: dict[str, str] = {}
+        if item.get("magnetUrl"):
+            source["magnet"] = str(item["magnetUrl"])
+        elif item.get("infoHash"):
+            source["infoHash"] = str(item["infoHash"])
+        elif item.get("downloadUrl"):
+            source["downloadUrl"] = str(item["downloadUrl"])
+        release = Release(
+            title, size, seeders, indexer, source, (resolution, quality, size, seeders)
+        )
+        reasons: list[str] = []
+        if candidate.check_title:
+            if normalize_title(str(guess.get("title") or "")) not in wanted_titles:
+                reasons.append("title mismatch")
+            guess_year = guess.get("year")
+            if year is not None and guess_year and int(guess_year) != year:
+                reasons.append("year mismatch")
+        if config.language not in {str(language) for language in _values(guess.get("language"))}:
+            reasons.append("language")
+        if not (0 < size <= config.max_size_bytes):
+            reasons.append("size")
+        if seeders < config.min_seeders:
+            reasons.append("seeders")
+        if source_name in EXCLUDED_SOURCES:
+            reasons.append("excluded source")
+        if not source:
+            reasons.append("no source")
+        if not reasons:
+            releases.append(release)
             continue
-        if not (0 < release.size <= config.max_size_bytes):
-            continue
-        if release.seeders < config.min_seeders:
-            continue
-        candidates.append(release)
-    return sorted(candidates, key=lambda release: release.rank, reverse=True)
+        for reason in reasons:
+            counts[reason] += 1
+        # A near miss has the configured language and fails one check only,
+        # and that check is title, size, or seeders: the three failures a
+        # profile change could rescue. The log shows the best seeded ones.
+        if len(reasons) == 1 and reasons[0] in NEAR_MISS_REASONS:
+            near_misses.append((reasons[0], release))
+    near_misses.sort(key=lambda entry: (entry[1].seeders, -entry[1].size), reverse=True)
+    return Evaluation(
+        sorted(releases, key=lambda release: release.rank, reverse=True),
+        counts,
+        near_misses[:MAX_NEAR_MISSES],
+    )
+
+
+def log_rejections(imdb_id: str, total: int, duplicates: int, evaluation: Evaluation) -> None:
+    # One summary line plus at most MAX_NEAR_MISSES examples, never one line
+    # per rejected release: a popular title returns hundreds of candidates
+    # and the counts carry the diagnosis.
+    summary = ", ".join(f"{reason} {evaluation.counts[reason]}" for reason in REJECTION_REASONS)
+    log(f"no candidate {imdb_id}: {total} candidates, {duplicates} duplicates, {summary}")
+    for reason, release in evaluation.near_misses:
+        log(
+            f"near miss {imdb_id}: {release.title} "
+            f"({release.size} bytes, {release.seeders} seeders, {release.indexer}) "
+            f"rejected: {reason}"
+        )
 
 
 class Debridarr:
@@ -535,15 +579,33 @@ def find_releases(
     titles: list[str],
     year: int | None,
 ) -> list[Release]:
-    items: list[dict[str, Any]] = []
+    candidates: list[Candidate] = []
+    seen: set[str] = set()
+    duplicates = 0
+
+    def collect(items: list[dict[str, Any]], check_title: bool) -> None:
+        nonlocal duplicates
+        for item in items:
+            key = str(
+                item.get("infoHash")
+                or item.get("magnetUrl")
+                or item.get("downloadUrl")
+                or f"{item.get('title')}:{item.get('size')}"
+            ).lower()
+            if key in seen:
+                duplicates += 1
+                continue
+            seen.add(key)
+            candidates.append(Candidate(item, check_title))
+
     errors: list[Exception] = []
     try:
-        items.extend(debridarr.discover(imdb_id))
+        collect(debridarr.discover(imdb_id), check_title=False)
     except Exception as error:  # noqa: BLE001 - the other source may still succeed
         errors.append(error)
-    releases = select_releases(dedupe(items), config)
-    if releases:
-        return releases
+    evaluation = evaluate_candidates(candidates, config, titles, year)
+    if evaluation.releases:
+        return evaluation.releases
     unique_titles = list({normalize_title(title): title for title in titles if title}.values())
     base_queries = [f"{title} {year}" if year else title for title in unique_titles]
     # A second round with the configured language code runs only when the
@@ -557,10 +619,13 @@ def find_releases(
         except Exception as error:  # noqa: BLE001 - pending backoff handles it
             errors.append(error)
             break
-        items.extend(item for item in found if matches_movie(item, unique_titles, year))
-        releases = select_releases(dedupe(items), config)
-        if releases:
-            return releases
+        collect(found, check_title=True)
+        evaluation = evaluate_candidates(candidates, config, unique_titles, year)
+        if evaluation.releases:
+            return evaluation.releases
+    # No candidate passed: one summary line says which profile check killed
+    # the field, with near-miss examples, before the pending backoff line.
+    log_rejections(imdb_id, len(candidates), duplicates, evaluation)
     if errors:
         raise errors[0]
     return []

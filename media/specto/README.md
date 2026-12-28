@@ -22,7 +22,12 @@ torrent metadata, so Specto retries the same candidate after 30 and 60 seconds b
 moves on, and a duplicate queue never starts. If Debridarr rejects a candidate otherwise,
 Specto tries the next candidate in rank order, at most five candidates per poll. If no
 release satisfies the profile, or every candidate fails, Specto retries with exponential
-backoff. Specto never queues a fallback release. Each queue request carries every field the
+backoff. Specto never queues a fallback release. When no candidate passes, Specto logs one
+summary line with the candidate total, the duplicate count, and a count for each rejection
+reason: title mismatch, year mismatch, language, size, seeders, excluded source, and no
+source. A candidate that fails several checks counts under each reason it fails. Specto then
+logs at most three near misses: releases in the configured language that fail one check only,
+title, size, or seeders, with title, size, seeders, and indexer. Each queue request carries every field the
 Debridarr transfer schema accepts: one source, the release name, the media identity, and
 `queue`, so a full download cap queues the transfer instead of failing it.
 

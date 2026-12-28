@@ -16,10 +16,13 @@ Prowlarr search with the configured language code appended to the query. A Prowl
 counts only when the parsed title matches one of the two titles and the parsed year matches
 the Trakt year or is absent. Specto queues the best release that satisfies the profile. The
 profile requires audio in the configured language, a size at or below the
-cap, and a minimum seeder count. Specto excludes camera and telesync releases. If Debridarr
-rejects a candidate, Specto tries the next candidate in rank order, at most five candidates
-per poll. If no release satisfies the profile, or every candidate fails, Specto retries with
-exponential backoff. Specto never queues a fallback release.
+cap, and a minimum seeder count. Specto excludes camera and telesync releases. A 503 from
+Debridarr can be a false failure: the download starts while Debridarr still waits for the
+torrent metadata, so Specto retries the same candidate after 30 and 60 seconds before it
+moves on, and a duplicate queue never starts. If Debridarr rejects a candidate otherwise,
+Specto tries the next candidate in rank order, at most five candidates per poll. If no
+release satisfies the profile, or every candidate fails, Specto retries with exponential
+backoff. Specto never queues a fallback release.
 
 ## Configuration
 

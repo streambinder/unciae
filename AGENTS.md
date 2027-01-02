@@ -513,6 +513,15 @@ repository. Each kind of information has one authoritative place.
   branch to one signed commit before opening the pull request.
 - A fix to a commit amends that commit. The fix never opens a
   new commit.
+- Feature pull requests with a specification form a stack. The
+  stack order is the order of the specification numbers.
+- The pull request of cycle N has the branch of cycle N-1 as its
+  base while cycle N-1 is open. The same rule applies to each
+  lower open cycle.
+- Merge the stack from the bottom up, from the lowest number.
+- A specification pull request never skips the queue. It never
+  opens on the default branch while a lower-numbered cycle is
+  open. Only an explicit order from the owner breaks this rule.
 - GitHub Spec Kit is the reference implementation of this section.
   Lint excludes the files that the tool manages, through targeted
   rules only. Nobody edits a managed file by hand. A project that
